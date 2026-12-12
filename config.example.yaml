@@ -52,3 +52,10 @@ video:
   width: 640
   height: 480
   fps: 15
+
+http:
+  listen: 127.0.0.1:8080
+
+nats:
+  url: ""
+  instance_id: gateway

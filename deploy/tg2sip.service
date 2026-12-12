@@ -1,21 +1,29 @@
 [Unit]
-Description=tg2sip — SIP <-> Telegram gateway (docker compose)
-Requires=docker.service
-After=docker.service network-online.target
+Description=tg2sip-go SIP to Telegram gateway
 Wants=network-online.target
+After=network-online.target
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-WorkingDirectory=/home/frank/tg2sip
-# Ensure the log dir exists and is writable by the container's user (uid 1000=gw).
-ExecStartPre=/bin/sh -c 'mkdir -p /var/log/tg2sip && chown 1000:1000 /var/log/tg2sip'
-# Uses the already-built image; does NOT rebuild (build manually when needed).
-ExecStart=/usr/bin/docker compose up -d
-ExecStop=/usr/bin/docker compose down
-ExecReload=/usr/bin/docker compose up -d
-# First start may pull/create; don't time out.
-TimeoutStartSec=0
+Type=simple
+User=tg2sip
+Group=tg2sip
+WorkingDirectory=/opt/tg2sip
+EnvironmentFile=/etc/tg2sip/gateway.env
+Environment=CONFIG_PATH=/etc/tg2sip/config.yaml
+Environment=SESSION_DIR=/var/lib/tg2sip
+ExecStart=/usr/local/bin/tg2sip serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+StateDirectory=tg2sip
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tg2sip
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=multi-user.target

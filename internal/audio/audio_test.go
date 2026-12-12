@@ -1,0 +1,72 @@
+package audio
+
+import (
+	"encoding/binary"
+	"math"
+	"testing"
+)
+
+func TestRingDropsOldestAndPads(t *testing.T) {
+	r := NewRing(8)
+	r.Write([]byte{1, 2, 3, 4, 5, 6})
+	p := make([]byte, 4)
+	r.Read(p)
+	r.Write([]byte{7, 8, 9, 10, 11, 12, 13, 14})
+	p = make([]byte, 10)
+	n, _ := r.Read(p)
+	if n != 8 || p[0] != 7 || p[7] != 14 || p[8] != 0 || p[9] != 0 {
+		t.Fatal(n, p)
+	}
+}
+func TestResamplerFrameLengths(t *testing.T) {
+	for _, rates := range [][2]int{{8000, 48000}, {48000, 8000}, {48000, 48000}} {
+		r := NewResampler(rates[0], rates[1])
+		src := make([]byte, rates[0]/100*2)
+		dst := make([]byte, rates[1]/100*2)
+		for range 100 {
+			if n := r.Convert(dst, src); n != len(dst) {
+				t.Fatalf("%v: %d != %d", rates, n, len(dst))
+			}
+		}
+	}
+}
+func TestDownsampleRejectsAliasing(t *testing.T) {
+	r := NewResampler(48000, 8000)
+	src := make([]byte, 960)
+	dst := make([]byte, 160)
+	energy := 0.0
+	for f := 0; f < 50; f++ {
+		for i := 0; i < 480; i++ {
+			v := int16(20000 * math.Sin(2*math.Pi*10000*float64(f*480+i)/48000))
+			binary.LittleEndian.PutUint16(src[i*2:], uint16(v))
+		}
+		r.Convert(dst, src)
+		if f > 2 {
+			for i := 0; i < len(dst); i += 2 {
+				v := float64(int16(binary.LittleEndian.Uint16(dst[i:])))
+				energy += v * v
+			}
+		}
+	}
+	if math.Sqrt(energy/(47*80)) > 100 {
+		t.Fatal("insufficient anti-alias filtering")
+	}
+}
+func BenchmarkRing(b *testing.B) {
+	r := NewRing(5760)
+	p := make([]byte, 960)
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Write(p)
+		r.Read(p)
+	}
+}
+func BenchmarkResample48to8(b *testing.B) {
+	r := NewResampler(48000, 8000)
+	src := make([]byte, 960)
+	dst := make([]byte, 160)
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Convert(dst, src)
+	}
+}

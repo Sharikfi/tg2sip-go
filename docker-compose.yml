@@ -1,25 +1,42 @@
 services:
   gateway:
-    build:
-      context: .
-      args:
-        # 1 = build ntgcalls without the openh264 encoder (video uses VP8);
-        # 0 = stock wheel (H264). Rebuild after changing: docker compose up -d --build
-        NTGCALLS_STRIP_H264: ${NTGCALLS_STRIP_H264:-0}
-    container_name: tg2sip
+    build: .
     restart: unless-stopped
     network_mode: host
     env_file: .env
     volumes:
       - ./sessions:/app/sessions
       - ./config:/app/config:ro
-      - /var/log/tg2sip:/var/log/tg2sip
-      # Make log timestamps use the host's local timezone (containers default to
-      # UTC). Read-only; follows the host zone incl. DST. No tzdata needed.
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     environment:
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CONFIG_PATH: /app/config/config.yaml
       SESSION_DIR: /app/sessions
-      LOG_FILE: /var/log/tg2sip/gateway.log
+      HTTP_LISTEN: ${HTTP_LISTEN:-127.0.0.1:8080}
+      NATS_URL: ${NATS_URL:-nats://127.0.0.1:4222}
+      INSTANCE_ID: ${INSTANCE_ID:-gateway}
+    depends_on:
+      nats:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    stop_grace_period: 30s
+
+  nats:
+    image: nats:2.12.2-alpine
+    restart: unless-stopped
+    command: ["--config", "/etc/nats/nats.conf"]
+    volumes:
+      - ./deploy/nats.conf:/etc/nats/nats.conf:ro
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 2s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
