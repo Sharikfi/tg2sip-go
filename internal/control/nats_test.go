@@ -27,7 +27,9 @@ func TestNATSIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	process := exec.Command(binary, "-a", "127.0.0.1", "-p", strconv.Itoa(port))
 	stderr, err := process.StderrPipe()
 	if err != nil {

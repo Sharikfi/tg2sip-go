@@ -68,14 +68,14 @@ func (c *call) update(p tg.PhoneCallClass) {
 func (c *call) Accepted(ctx context.Context) ([]byte, error) {
 	select {
 	case <-c.done:
-		return nil, errors.New("Telegram call discarded")
+		return nil, errors.New("telegram call discarded")
 	default:
 	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.done:
-		return nil, errors.New("Telegram call discarded")
+		return nil, errors.New("telegram call discarded")
 	case data := <-c.accepted:
 		return data, nil
 	}
@@ -111,7 +111,7 @@ func (c *call) Accept(ctx context.Context, gb []byte) (core.Connection, error) {
 	case <-ctx.Done():
 		return core.Connection{}, ctx.Err()
 	case <-c.done:
-		return core.Connection{}, errors.New("Telegram call discarded")
+		return core.Connection{}, errors.New("telegram call discarded")
 	case p := <-c.established:
 		return connection(p), nil
 	}
@@ -181,48 +181,66 @@ func (a *Adapter) Outgoing(ctx context.Context, target string, hash []byte, vide
 			_ = a.cleanup(cleanupCtx, r)
 		}
 	}()
+	result, err := a.requestOutgoing(ctx, target, &r, hash, video)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.adoptOutgoing(c, r, result); err != nil {
+		return nil, err
+	}
+	success = true
+	return c, nil
+}
+
+func (a *Adapter) requestOutgoing(ctx context.Context, target string, r *resolution, hash []byte, video bool) (*tg.PhonePhoneCall, error) {
 	request := func(p tg.InputUser) (*tg.PhonePhoneCall, error) {
-		id, e := randomID()
-		if e != nil {
-			return nil, e
+		id, err := randomID()
+		if err != nil {
+			return nil, err
 		}
 		return a.api.PhoneRequestCall(ctx, &tg.PhoneRequestCallRequest{UserID: &p, RandomID: int(id & 0x7fffffff), GAHash: hash, Protocol: a.protocol(), Video: video})
 	}
 	result, err := request(r.peer)
-	if err != nil && (tgerr.Is(err, "USER_ID_INVALID") || tgerr.Is(err, "PEER_ID_INVALID")) {
-		a.invalidate(r.peer.UserID)
-		if r.temporary {
-			// Keep our imported contact alive while refreshing its access hash.
-			users, e := a.api.UsersGetUsers(ctx, []tg.InputUserClass{&r.peer})
-			if e != nil {
-				return nil, errors.Join(err, e)
-			}
-			a.remember(users)
-			for _, v := range users {
-				if u, ok := v.(*tg.User); ok && u.ID == r.peer.UserID && u.AccessHash != 0 {
-					r.peer.AccessHash = u.AccessHash
-				}
-			}
-		} else {
-			r, err = a.resolve(ctx, target, true)
-			if err != nil {
-				return nil, err
+	if err == nil || (!tgerr.Is(err, "USER_ID_INVALID") && !tgerr.Is(err, "PEER_ID_INVALID")) {
+		return result, err
+	}
+	a.invalidate(r.peer.UserID)
+	if r.temporary {
+		// Keep our imported contact alive while refreshing its access hash.
+		users, refreshErr := a.api.UsersGetUsers(ctx, []tg.InputUserClass{&r.peer})
+		if refreshErr != nil {
+			return nil, errors.Join(err, refreshErr)
+		}
+		a.remember(users)
+		for _, v := range users {
+			if u, ok := v.(*tg.User); ok && u.ID == r.peer.UserID && u.AccessHash != 0 {
+				r.peer.AccessHash = u.AccessHash
 			}
 		}
-		result, err = request(r.peer)
+	} else {
+		refreshed, refreshErr := a.resolve(ctx, target, true)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
+		*r = refreshed
 	}
-	if err != nil {
-		return nil, err
+	return request(r.peer)
+}
+
+func (a *Adapter) adoptOutgoing(c *call, r resolution, result *tg.PhonePhoneCall) error {
+	if result == nil {
+		return errors.New("empty telegram request response")
 	}
 	a.remember(result.Users)
 	peer, err := phonePeer(result.PhoneCall)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.peer = peer
 	c.uid = r.peer.UserID
 	c.contact = r
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.calls[c.ID()] = c
 	early, signals := a.early, a.earlySignals
 	a.early = nil
@@ -237,9 +255,7 @@ func (a *Adapter) Outgoing(ctx context.Context, target string, hash []byte, vide
 			c.signal(s.data)
 		}
 	}
-	a.mu.Unlock()
-	success = true
-	return c, nil
+	return nil
 }
 func phonePeer(p tg.PhoneCallClass) (tg.InputPhoneCall, error) {
 	switch v := p.(type) {

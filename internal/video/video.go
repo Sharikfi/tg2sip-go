@@ -68,37 +68,7 @@ func Run(ctx context.Context, c config.Video, push func([]byte, int64) error) er
 	}
 	readDone := make(chan struct{})
 	defer func() { cancel(); _ = stdout.Close(); <-readDone }()
-	go func() {
-		defer close(readDone)
-		defer close(frames)
-		for {
-			var frame []byte
-			select {
-			case <-ctx.Done():
-				return
-			case frame = <-free:
-			}
-			if _, err := io.ReadFull(stdout, frame); err != nil {
-				return
-			}
-			select {
-			case frames <- frame:
-			case <-ctx.Done():
-				return
-			default:
-				select {
-				case old := <-frames:
-					free <- old
-				default:
-				}
-				select {
-				case frames <- frame:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
+	go readFrames(ctx, stdout, frames, free, readDone)
 	ticker := time.NewTicker(time.Second / time.Duration(c.FPS))
 	defer ticker.Stop()
 	start := time.Now()
@@ -127,6 +97,38 @@ func Run(ctx context.Context, c config.Video, push func([]byte, int64) error) er
 		}
 	}
 }
+func readFrames(ctx context.Context, source io.Reader, frames chan []byte, free chan []byte, done chan struct{}) {
+	defer close(done)
+	defer close(frames)
+	for {
+		var frame []byte
+		select {
+		case <-ctx.Done():
+			return
+		case frame = <-free:
+		}
+		if _, err := io.ReadFull(source, frame); err != nil {
+			return
+		}
+		select {
+		case frames <- frame:
+		case <-ctx.Done():
+			return
+		default:
+			select {
+			case old := <-frames:
+				free <- old
+			default:
+			}
+			select {
+			case frames <- frame:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
 func splitArgs(s string) ([]string, error) {
 	var args []string
 	var b strings.Builder

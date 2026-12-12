@@ -190,7 +190,10 @@ func TestOutboundGoldenPathAndRemoteHangup(t *testing.T) {
 	s.mu.Unlock()
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && err != context.Canceled {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked")
 	}
@@ -220,7 +223,10 @@ func TestSIPCancelDuringTelegramSetupDoesNotAnswer(t *testing.T) {
 	s.mu.Unlock()
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && err != context.Canceled {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked")
 	}

@@ -194,14 +194,14 @@ func (a *Adapter) resolve(ctx context.Context, target string, force bool) (resol
 func userFromResolved(r *tg.ContactsResolvedPeer) (tg.InputUser, error) {
 	p, ok := r.Peer.(*tg.PeerUser)
 	if !ok {
-		return tg.InputUser{}, errors.New("Telegram target is not a user")
+		return tg.InputUser{}, errors.New("telegram target is not a user")
 	}
 	for _, v := range r.Users {
 		if u, ok := v.(*tg.User); ok && u.ID == p.UserID && u.AccessHash != 0 {
 			return tg.InputUser{UserID: u.ID, AccessHash: u.AccessHash}, nil
 		}
 	}
-	return tg.InputUser{}, errors.New("Telegram user has no access hash")
+	return tg.InputUser{}, errors.New("telegram user has no access hash")
 }
 
 func (a *Adapter) resolvePhone(ctx context.Context, phone string, force bool) (resolution, error) {

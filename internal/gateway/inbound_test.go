@@ -40,7 +40,10 @@ func TestInboundGoldenPathAndExactHangup(t *testing.T) {
 	}
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && err != context.Canceled {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked")
 	}
@@ -68,7 +71,10 @@ func TestInboundNoRouteCleansCall(t *testing.T) {
 	waitState(t, g, "idle")
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && err != context.Canceled {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked")
 	}

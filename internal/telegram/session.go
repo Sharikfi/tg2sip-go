@@ -29,7 +29,7 @@ func (s *fileSession) LoadSession(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("Telegram session must be a regular file")
+		return nil, errors.New("telegram session must be a regular file")
 	}
 	if err := os.Chmod(s.path, 0600); err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func (s *fileSession) StoreSession(ctx context.Context, data []byte) error {
 		return err
 	}
 	name := f.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	if err := f.Chmod(0600); err != nil {
 		_ = f.Close()
 		return err

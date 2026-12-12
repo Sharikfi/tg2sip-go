@@ -103,7 +103,10 @@ func (g *Gateway) Run(ctx context.Context) error {
 	defer timer.Stop()
 	for range remaining {
 		select {
-		case <-errs:
+		case err := <-errs:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				result = errors.Join(result, err)
+			}
 		case <-timer.C:
 			return errors.Join(result, errors.New("transport shutdown timed out"))
 		}

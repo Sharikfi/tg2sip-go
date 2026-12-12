@@ -91,7 +91,7 @@ func LoadWithEnv(path string, env func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	dec := yaml.NewDecoder(f)
 	dec.KnownFields(true)
 	if err = dec.Decode(&c); err != nil {

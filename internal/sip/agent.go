@@ -94,7 +94,7 @@ func New(opts Options) (*Agent, error) {
 	rtpConfig.Lock()
 	if rtpConfig.initialized && (rtpConfig.min != opts.RTPMin || rtpConfig.max != opts.RTPMax) {
 		rtpConfig.Unlock()
-		return nil, fmt.Errorf("Diago RTP port range is process-wide and already configured")
+		return nil, fmt.Errorf("diago RTP port range is process-wide and already configured")
 	}
 	if !rtpConfig.initialized {
 		media.RTPPortStart, media.RTPPortEnd = opts.RTPMin, opts.RTPMax
@@ -138,7 +138,7 @@ func (a *Agent) Run(ctx context.Context, incoming func(core.SIPCall)) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("SIP agent cannot be run twice")
 	}
-	defer a.ua.Close()
+	defer func() { _ = a.ua.Close() }()
 	if incoming == nil {
 		return fmt.Errorf("incoming SIP handler is required")
 	}
@@ -148,13 +148,16 @@ func (a *Agent) Run(ctx context.Context, incoming func(core.SIPCall)) error {
 	a.runCtx = runCtx
 	a.mu.Unlock()
 	serveErr := make(chan error, 1)
+	serveDone := make(chan struct{})
 	listening := make(chan struct{})
 	var listenOnce sync.Once
 	listenerCtx, stopListener := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopListener()
+	defer func() { stopListener(); <-serveDone }()
+	//nolint:staticcheck // sipgo requires its public string context key.
 	listenCtx := context.WithValue(listenerCtx, sipgo.ListenReadyCtxKey, sipgo.ListenReadyFuncCtxValue(func(_, _ string) { listenOnce.Do(func() { close(listening) }) }))
 	a.dg.HandleFunc(func(d *diago.DialogServerSession) { a.handleIncoming(runCtx, d, incoming) })
 	go func() {
+		defer close(serveDone)
 		serveErr <- a.server.ListenAndServe(listenCtx, a.opts.Transport, net.JoinHostPort(a.opts.BindAddress, fmt.Sprint(a.opts.LocalPort)))
 	}()
 	select {

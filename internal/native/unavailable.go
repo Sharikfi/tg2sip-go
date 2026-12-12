@@ -9,5 +9,5 @@ import (
 )
 
 func New(core.MediaOptions) (core.Media, error) {
-	return nil, fmt.Errorf("Telegram media unavailable: build with CGO_ENABLED=1 and -tags ntgcalls, and install NTgCalls v3.0.7")
+	return nil, fmt.Errorf("telegram media unavailable: build with CGO_ENABLED=1 and -tags ntgcalls, and install NTgCalls v3.0.7")
 }

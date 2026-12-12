@@ -1,0 +1,8 @@
+version: 1
+
+ci:
+  failBelow: 95
+  failOnMissingTools: true
+
+telemetry:
+  enabled: false

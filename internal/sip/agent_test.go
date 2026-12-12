@@ -155,7 +155,7 @@ func TestUnansweredCallRejectsWithoutAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer ua.Close()
+			defer func() { _ = ua.Close() }()
 			client, err := sipgo.NewClient(ua)
 			if err != nil {
 				t.Fatal(err)

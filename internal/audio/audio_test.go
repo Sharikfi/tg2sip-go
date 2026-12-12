@@ -8,10 +8,16 @@ import (
 
 func TestRingDropsOldestAndPads(t *testing.T) {
 	r := NewRing(8)
-	r.Write([]byte{1, 2, 3, 4, 5, 6})
+	if n, err := r.Write([]byte{1, 2, 3, 4, 5, 6}); err != nil || n != 6 {
+		t.Fatal(n, err)
+	}
 	p := make([]byte, 4)
-	r.Read(p)
-	r.Write([]byte{7, 8, 9, 10, 11, 12, 13, 14})
+	if n, err := r.Read(p); err != nil || n != 4 {
+		t.Fatal(n, err)
+	}
+	if n, err := r.Write([]byte{7, 8, 9, 10, 11, 12, 13, 14}); err != nil || n != 8 {
+		t.Fatal(n, err)
+	}
 	p = make([]byte, 10)
 	n, _ := r.Read(p)
 	if n != 8 || p[0] != 7 || p[7] != 14 || p[8] != 0 || p[9] != 0 {
@@ -57,8 +63,12 @@ func BenchmarkRing(b *testing.B) {
 	p := make([]byte, 960)
 	b.ReportAllocs()
 	for b.Loop() {
-		r.Write(p)
-		r.Read(p)
+		if _, err := r.Write(p); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := r.Read(p); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 func BenchmarkResample48to8(b *testing.B) {

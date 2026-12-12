@@ -18,7 +18,7 @@ func TestLoopbackAnsweredCallAudioAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.ua.Close()
+	defer func() { _ = a.ua.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	a.mu.Lock()
@@ -42,6 +42,7 @@ func TestLoopbackAnsweredCallAudioAndCancellation(t *testing.T) {
 		})
 	})
 	ready := make(chan struct{})
+	//nolint:staticcheck // sipgo requires its public string context key.
 	listenCtx := context.WithValue(ctx, sipgo.ListenReadyCtxKey, sipgo.ListenReadyFuncCtxValue(func(_, _ string) { close(ready) }))
 	go func() { _ = a.server.ListenAndServe(listenCtx, "udp", fmt.Sprintf("127.0.0.1:%d", opts.LocalPort)) }()
 	select {

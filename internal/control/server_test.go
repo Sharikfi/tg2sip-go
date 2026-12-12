@@ -93,7 +93,9 @@ func TestHTTPAuthenticationAndHangup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response.Body.Close()
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if response.StatusCode != tc.status {
 			t.Errorf("%s %s => %d want %d", tc.method, tc.path, response.StatusCode, tc.status)
 		}
@@ -106,7 +108,9 @@ func TestHTTPAuthenticationAndHangup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if response.StatusCode != 503 {
 		t.Fatal(response.StatusCode)
 	}
@@ -121,7 +125,9 @@ func TestNoTokenDoesNotEnableControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if response.StatusCode != 401 {
 		t.Fatal(response.StatusCode)
 	}

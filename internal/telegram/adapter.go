@@ -55,7 +55,7 @@ func New(opts Options) (*Adapter, error) {
 		return nil, fmt.Errorf("telegram credentials and session path are required")
 	}
 	if !strings.HasSuffix(opts.SessionPath, ".json") {
-		return nil, fmt.Errorf("Telegram session path must end in .json")
+		return nil, fmt.Errorf("telegram session path must end in .json")
 	}
 	if opts.MinLayer == 0 {
 		opts.MinLayer = 92
@@ -84,7 +84,7 @@ func (a *Adapter) Run(ctx context.Context, incoming func(core.Incoming)) error {
 	a.mu.Lock()
 	if a.running {
 		a.mu.Unlock()
-		return errors.New("Telegram adapter already started")
+		return errors.New("telegram adapter already started")
 	}
 	a.running = true
 	a.mu.Unlock()
@@ -94,7 +94,7 @@ func (a *Adapter) Run(ctx context.Context, incoming func(core.Incoming)) error {
 			return err
 		}
 		if !status.Authorized {
-			return errors.New("Telegram session is not authorized; run tg2sip auth first")
+			return errors.New("telegram session is not authorized; run tg2sip auth first")
 		}
 		a.mu.Lock()
 		a.ready = true
@@ -194,7 +194,7 @@ func (a *Adapter) onPhoneCall(ctx context.Context, entities tg.Entities, u *tg.U
 		default:
 			c.finish()
 			a.remove(c)
-			return errors.New("Telegram incoming queue full")
+			return errors.New("telegram incoming queue full")
 		}
 		return nil
 	}
@@ -212,7 +212,7 @@ func (a *Adapter) onPhoneCall(ctx context.Context, entities tg.Entities, u *tg.U
 
 func (a *Adapter) onSignaling(ctx context.Context, entities tg.Entities, u *tg.UpdatePhoneCallSignalingData) error {
 	if len(u.Data) > 64*1024 {
-		return errors.New("Telegram signaling payload too large")
+		return errors.New("telegram signaling payload too large")
 	}
 	a.mu.Lock()
 	c := a.calls[u.PhoneCallID]
@@ -246,7 +246,7 @@ func (a *Adapter) Incoming(ctx context.Context, in core.Incoming) (core.TGCall, 
 	}
 	select {
 	case <-c.done:
-		return nil, errors.New("Telegram caller cancelled")
+		return nil, errors.New("telegram caller cancelled")
 	default:
 		return c, nil
 	}

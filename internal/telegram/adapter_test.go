@@ -229,6 +229,34 @@ func TestBoundedSignaling(t *testing.T) {
 		t.Fatal("overflow must terminate call")
 	}
 }
+func TestMalformedRequestResponseCleansTemporary(t *testing.T) {
+	for _, response := range []*tg.PhonePhoneCall{nil, {}, {PhoneCall: &tg.PhoneCallDiscarded{ID: 99}}} {
+		f := &fakeAPI{imported: &tg.User{ID: 7, AccessHash: 17}}
+		f.request = func(*tg.PhoneRequestCallRequest) (*tg.PhonePhoneCall, error) { return response, nil }
+		a := testAdapter(f)
+		if _, err := a.Outgoing(context.Background(), "+1234567", nil, false); err == nil {
+			t.Fatal("malformed response accepted")
+		}
+		if f.deletes != 1 || len(a.calls) != 0 || a.pending != nil {
+			t.Fatalf("cleanup: deletes=%d calls=%d pending=%v", f.deletes, len(a.calls), a.pending)
+		}
+	}
+}
+
+func TestInvalidPeerRetryStopsAfterSecondRejection(t *testing.T) {
+	f := &fakeAPI{resolved: &tg.User{ID: 7, AccessHash: 17}, imported: &tg.User{ID: 7, AccessHash: 18}}
+	f.request = func(*tg.PhoneRequestCallRequest) (*tg.PhonePhoneCall, error) {
+		return nil, &tgerr.Error{Code: 400, Message: "PEER_ID_INVALID", Type: "PEER_ID_INVALID"}
+	}
+	a := testAdapter(f)
+	if _, err := a.Outgoing(context.Background(), "+1234567", nil, false); err == nil {
+		t.Fatal("rejected call accepted")
+	}
+	if f.requests != 2 || f.deletes != 1 {
+		t.Fatalf("requests=%d deletes=%d", f.requests, f.deletes)
+	}
+}
+
 func TestPeerCacheBounded(t *testing.T) {
 	a := testAdapter(&fakeAPI{})
 	for i := 1; i < 2000; i++ {

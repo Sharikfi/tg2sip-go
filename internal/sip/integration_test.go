@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,12 +15,58 @@ import (
 	sips "github.com/emiago/sipgo/sip"
 )
 
+func TestRegisterFailureKeepsAgentUnavailableAndReleasesListener(t *testing.T) {
+	pbxUA, err := sipgo.NewUA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pbxUA.Close() }()
+	pbx, err := sipgo.NewServer(pbxUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbx.OnRegister(func(req *sips.Request, tx sips.ServerTransaction) {
+		_ = tx.Respond(sips.NewResponseFromRequest(req, 403, "Forbidden", nil))
+	})
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	go func() { _ = pbx.ServeUDP(conn) }()
+	opts := testOptions(t)
+	opts.Registrar = conn.LocalAddr().String()
+	a, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = a.Run(ctx, func(core.SIPCall) { t.Error("received call after failed registration") })
+	if err == nil || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Fatalf("register failure=%v", err)
+	}
+	if a.Ready() {
+		t.Fatal("failed registration marked agent ready")
+	}
+	if _, err := a.Dial(ctx, "sip:callee@127.0.0.1", nil); !errors.Is(err, core.ErrUnavailable) {
+		t.Fatalf("Dial=%v", err)
+	}
+	rebound, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", opts.LocalPort))
+	if err != nil {
+		t.Fatalf("failed startup leaked SIP listener: %v", err)
+	}
+	if err := rebound.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoopbackRegisterRejectAndShutdown(t *testing.T) {
 	pbxUA, err := sipgo.NewUA()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pbxUA.Close()
+	defer func() { _ = pbxUA.Close() }()
 	pbx, err := sipgo.NewServer(pbxUA)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +128,7 @@ func TestLoopbackRegisterRejectAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer callerUA.Close()
+	defer func() { _ = callerUA.Close() }()
 	caller := diago.NewDiago(callerUA, diago.WithTransport(diago.Transport{Transport: "udp", BindHost: "127.0.0.1", BindPort: 0}))
 	_, _, err = caller.Invite(ctx, sips.Uri{Scheme: "sip", User: "+123456789", Host: "127.0.0.1", Port: opts.LocalPort}, diago.InviteOptions{Headers: []sips.Header{}})
 	var responseErr *sipgo.ErrDialogResponse
