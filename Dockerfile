@@ -14,7 +14,7 @@ RUN mkdir download unpack \
     && printf '%s  %s\n' "$sha" download/ntgcalls.zip | sha256sum -c - \
     && unzip -q download/ntgcalls.zip -d unpack
 
-FROM golang:1.27-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download

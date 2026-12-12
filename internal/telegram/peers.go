@@ -304,5 +304,5 @@ func randomID() (int64, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return 0, err
 	}
-	return int64(binary.LittleEndian.Uint64(b[:])), nil
+	return int64(binary.LittleEndian.Uint64(b[:])), nil // #nosec G115 -- Telegram random IDs preserve all 64 random bits as signed integer.
 }

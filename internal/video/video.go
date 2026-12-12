@@ -41,7 +41,7 @@ func Run(ctx context.Context, c config.Video, push func([]byte, int64) error) er
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- Video sources and the optional shell command are trusted administrator configuration.
 	cmd.WaitDelay = 2 * time.Second
 	setProcessGroup(cmd)
 	stdout, err := cmd.StdoutPipe()

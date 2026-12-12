@@ -3,12 +3,63 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/Sharikfi/tg2sip-go/internal/core"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
+
+type dhAPI struct {
+	api
+	generator int
+}
+
+func (f dhAPI) MessagesGetDhConfig(context.Context, *tg.MessagesGetDhConfigRequest) (tg.MessagesDhConfigClass, error) {
+	return &tg.MessagesDhConfig{G: f.generator, P: []byte{1}, Random: []byte{2}}, nil
+}
+
+func TestDHGeneratorBounds(t *testing.T) {
+	for _, generator := range []int{math.MinInt, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, math.MaxInt} {
+		t.Run(fmt.Sprint(generator), func(t *testing.T) {
+			a := &Adapter{api: dhAPI{generator: generator}}
+			dh, err := a.DH(context.Background())
+			valid := generator >= 2 && generator <= 7
+			if (err == nil) != valid {
+				t.Fatalf("generator=%d: %v", generator, err)
+			}
+			if valid && (int(dh.G) != generator || len(dh.P) != 1 || len(dh.Random) != 1) {
+				t.Fatalf("DH config changed: %+v", dh)
+			}
+		})
+	}
+}
+
+func TestConnectionRelayPortBounds(t *testing.T) {
+	for _, port := range []int{math.MinInt, -1, 0, 1, 65535, 65536, math.MaxInt} {
+		for _, kind := range []string{"legacy", "webrtc"} {
+			t.Run(fmt.Sprintf("%s/%d", kind, port), func(t *testing.T) {
+				var relay tg.PhoneConnectionClass = &tg.PhoneConnection{ID: 1, Port: port, PeerTag: []byte{3}}
+				if kind == "webrtc" {
+					relay = &tg.PhoneConnectionWebrtc{ID: 1, Port: port, Username: "user", Password: "password", Turn: true}
+				}
+				conn, err := connection(&tg.PhoneCall{Connections: []tg.PhoneConnectionClass{relay}})
+				valid := port >= 1 && port <= 65535
+				if (err == nil) != valid {
+					t.Fatalf("port=%d: %v", port, err)
+				}
+				if valid && (len(conn.Servers) != 1 || int(conn.Servers[0].Port) != port || !conn.Servers[0].TURN) {
+					t.Fatalf("relay conversion changed: %+v", conn)
+				}
+				if !valid && len(conn.Servers) != 0 {
+					t.Fatalf("returned partial connection after invalid relay: %+v", conn)
+				}
+			})
+		}
+	}
+}
 
 type fakeAPI struct {
 	api

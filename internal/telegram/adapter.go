@@ -138,6 +138,9 @@ func (a *Adapter) DH(ctx context.Context) (core.DHConfig, error) {
 	if !ok {
 		return core.DHConfig{}, errors.New("unexpected Telegram DH config")
 	}
+	if dh.G < 2 || dh.G > 7 {
+		return core.DHConfig{}, errors.New("invalid telegram DH generator")
+	}
 	return core.DHConfig{G: int32(dh.G), P: dh.P, Random: dh.Random}, nil
 }
 

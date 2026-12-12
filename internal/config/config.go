@@ -87,7 +87,7 @@ func Defaults() Config {
 func Load(path string) (Config, error) { return LoadWithEnv(path, os.LookupEnv) }
 func LoadWithEnv(path string, env func(string) (string, bool)) (Config, error) {
 	c := Defaults()
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- The administrator selects this local configuration path via CLI or environment.
 	if err != nil {
 		return c, err
 	}

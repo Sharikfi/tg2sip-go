@@ -90,7 +90,7 @@ func (r *Resampler) Convert(dst, src []byte) int {
 	}
 	n := 0
 	for i := 0; i+1 < len(src); i += 2 {
-		r.history[r.pos] = float64(int16(binary.LittleEndian.Uint16(src[i:])))
+		r.history[r.pos] = float64(int16(binary.LittleEndian.Uint16(src[i:]))) // #nosec G115 -- PCM16 stores signed samples as two's-complement bits.
 		r.pos = (r.pos + 1) % 64
 		r.phase += r.to
 		for r.phase >= r.from {
@@ -105,7 +105,7 @@ func (r *Resampler) Convert(dst, src []byte) int {
 			}
 			if n+2 <= len(dst) {
 				v := int16(math.Max(-32768, math.Min(32767, math.Round(sum))))
-				binary.LittleEndian.PutUint16(dst[n:], uint16(v))
+				binary.LittleEndian.PutUint16(dst[n:], uint16(v)) // #nosec G115 -- Preserve the signed PCM16 sample's two's-complement encoding.
 				n += 2
 			}
 		}

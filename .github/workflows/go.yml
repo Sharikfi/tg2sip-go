@@ -63,10 +63,37 @@ jobs:
           cache: true
       - name: Install Go scanner engines
         run: |
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: npx --yes aislop@latest scan
       - run: npx --yes aislop@latest ci --human
+
+  security:
+    name: ${{ matrix.scanner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scanner: [gosec, govulncheck]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run gosec
+        if: matrix.scanner == 'gosec'
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          gosec -exclude-generated -exclude-dir=.claude -nosec-require-rules -nosec-require-justification ./...
+          gosec -exclude-generated -exclude-dir=.claude -nosec-require-rules -nosec-require-justification -tags ntgcalls ./...
+      - name: Run govulncheck
+        if: matrix.scanner == 'govulncheck'
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+          govulncheck -tags ntgcalls ./...
 
   native-image:
     name: Native Linux image

@@ -40,6 +40,7 @@ func TestNATSIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = process.Process.Kill(); _ = process.Wait() })
 	ready := make(chan struct{})
+	readErr := make(chan error, 1)
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		announced := false
@@ -49,9 +50,12 @@ func TestNATSIntegration(t *testing.T) {
 				close(ready)
 			}
 		}
+		readErr <- scanner.Err()
 	}()
 	select {
 	case <-ready:
+	case err := <-readErr:
+		t.Fatalf("broker stopped before becoming ready: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("broker start timed out")
 	}

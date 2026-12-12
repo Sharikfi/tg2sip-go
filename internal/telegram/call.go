@@ -98,7 +98,7 @@ func (c *call) Confirm(ctx context.Context, e core.Exchange) (core.Connection, e
 	if !ok || p.ID != c.ID() {
 		return core.Connection{}, errors.New("unexpected Telegram confirm response")
 	}
-	return connection(p), nil
+	return connection(p)
 }
 func (c *call) Accept(ctx context.Context, gb []byte) (core.Connection, error) {
 	r, err := c.a.api.PhoneAcceptCall(ctx, &tg.PhoneAcceptCallRequest{Peer: c.peer, GB: gb, Protocol: c.a.protocol()})
@@ -113,7 +113,7 @@ func (c *call) Accept(ctx context.Context, gb []byte) (core.Connection, error) {
 	case <-c.done:
 		return core.Connection{}, errors.New("telegram call discarded")
 	case p := <-c.established:
-		return connection(p), nil
+		return connection(p)
 	}
 }
 func (c *call) Close(ctx context.Context, busy bool) error {
@@ -269,17 +269,23 @@ func phonePeer(p tg.PhoneCallClass) (tg.InputPhoneCall, error) {
 		return tg.InputPhoneCall{}, fmt.Errorf("unexpected Telegram request response %T", p)
 	}
 }
-func connection(p *tg.PhoneCall) core.Connection {
+func connection(p *tg.PhoneCall) (core.Connection, error) {
 	out := core.Connection{GAOrB: p.GAOrB, Fingerprint: p.KeyFingerprint, Versions: append([]string(nil), p.Protocol.LibraryVersions...), P2P: p.P2PAllowed}
 	for _, v := range p.Connections {
 		switch s := v.(type) {
 		case *tg.PhoneConnection:
+			if s.Port < 1 || s.Port > 65535 {
+				return core.Connection{}, errors.New("invalid telegram relay port")
+			}
 			out.Servers = append(out.Servers, core.Server{ID: s.ID, IP: s.IP, IPv6: s.Ipv6, Port: int32(s.Port), TURN: true, TCP: s.TCP, PeerTag: s.PeerTag})
 		case *tg.PhoneConnectionWebrtc:
+			if s.Port < 1 || s.Port > 65535 {
+				return core.Connection{}, errors.New("invalid telegram relay port")
+			}
 			out.Servers = append(out.Servers, core.Server{ID: s.ID, IP: s.IP, IPv6: s.Ipv6, Port: int32(s.Port), Username: s.Username, Password: s.Password, TURN: s.Turn, STUN: s.Stun})
 		}
 	}
-	return out
+	return out, nil
 }
 
 var _ core.TGCall = (*call)(nil)

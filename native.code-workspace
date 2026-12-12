@@ -1,0 +1,25 @@
+{
+  "folders": [
+    { "path": "." }
+  ],
+  "settings": {
+    "go.buildTags": "ntgcalls",
+    "go.toolsEnvVars": {
+      "CGO_ENABLED": "1",
+      "CC": "gcc"
+    },
+    "gopls": {
+      "build.buildFlags": ["-tags=ntgcalls"],
+      "build.env": {
+        "CGO_ENABLED": "1",
+        "CC": "gcc"
+      }
+    },
+    "C_Cpp.default.compilerPath": "gcc",
+    "C_Cpp.default.cStandard": "c11",
+    "C_Cpp.default.includePath": ["${workspaceFolder}/internal/native"]
+  },
+  "extensions": {
+    "recommendations": ["golang.go", "ms-vscode.cpptools"]
+  }
+}
