@@ -14,7 +14,7 @@ import (
 func asterisk(ctx context.Context, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "exec", "tg2sip-local-pbx-1", "asterisk", "-rx", command).Output() // #nosec G204 -- Only fixed PJSIP commands with validated three-digit endpoint names.
+	out, err := exec.CommandContext(ctx, "/usr/sbin/asterisk", "-rx", command).Output() // #nosec G204 -- Only fixed PJSIP commands with validated three-digit endpoint names.
 	return string(out), err
 }
 
@@ -49,13 +49,13 @@ remove_existing=yes
 `
 
 func (b *bot) create(ctx context.Context, id string) string {
-	const failed = "Не удалось создать абонента. Проверьте Docker и подключение каталога managed."
+	failed := b.tr("Не удалось создать абонента. Проверьте АТС и каталог managed.", "Could not create the account. Check the PBX and managed directory.")
 	out, err := b.pbx(ctx, "pjsip show endpoint "+id)
 	if err != nil {
 		return failed
 	}
 	if strings.TrimSpace(out) != "Unable to find object "+id+"." {
-		return "Номер занят или АТС не подтвердила его доступность."
+		return b.tr("Номер занят или АТС не подтвердила его доступность.", "Number in use or PBX could not verify availability.")
 	}
 	root, err := os.OpenRoot(b.managed)
 	if err != nil {
@@ -75,10 +75,10 @@ func (b *bot) create(ctx context.Context, id string) string {
 	}
 	if _, err = b.pbx(ctx, "pjsip reload"); err != nil || !b.exists(ctx, id) {
 		if root.Remove(name) != nil {
-			return "Проверьте файл абонента вручную: откат не выполнен."
+			return b.tr("Проверьте файл абонента вручную: откат не выполнен.", "Check the account file manually: rollback failed.")
 		}
 		_, _ = b.pbx(ctx, "pjsip reload")
 		return failed
 	}
-	return fmt.Sprintf("SIP-аккаунт %s создан.\nСервер: %s\nПорт: 5060, UDP\nЛогин и ID авторизации: %s\nПароль: %s\nРегистрация: включить\nКодек: PCMA или PCMU\nПосле настройки удалите это сообщение.\nБыстрый набор: /set %s 701 @username", id, b.host, id, password, id)
+	return fmt.Sprintf(b.tr("SIP-аккаунт %s создан.\nСервер: %s\nПорт: 5060, UDP\nЛогин и ID авторизации: %s\nПароль: %s\nРегистрация: включить\nКодек: PCMA или PCMU\nПосле настройки удалите это сообщение.\nБыстрый набор: /set %s 701 @username", "SIP account %s created.\nServer: %s\nPort: 5060, UDP\nLogin and authentication ID: %s\nPassword: %s\nRegistration: enabled\nCodec: PCMA or PCMU\nDelete this message after setup.\nSpeed dial: /set %s 701 @username"), id, b.host, id, password, id)
 }

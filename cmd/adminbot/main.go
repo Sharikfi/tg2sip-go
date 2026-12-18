@@ -15,29 +15,31 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 	"github.com/joho/godotenv"
 )
 
-const help = `Управление телефонией
-/new 102 — создать SIP-аккаунт (102–199)
-/set 101 701 @username — сохранить контакт
-/list 101 — показать быстрый набор
-/delete 101 701 — убрать контакт
-101 — логин телефона, 701 — что набрать (700–799). Вместо @username можно указать Telegram ID или +номер.`
+type message struct {
+	From struct{ ID int64 }
+	Chat struct {
+		ID   int64
+		Type string
+	}
+	Text    string
+	Forward json.RawMessage `json:"forward_origin"`
+}
+
+type callback struct {
+	ID, Data string
+	From     struct{ ID int64 }
+	Message  message
+}
 
 type update struct {
-	ID      int64 `json:"update_id"`
-	Message struct {
-		From struct{ ID int64 }
-		Chat struct {
-			ID   int64
-			Type string
-		}
-		Text    string
-		Forward json.RawMessage `json:"forward_origin"`
-	}
+	ID       int64 `json:"update_id"`
+	Message  message
+	Callback *callback `json:"callback_query"`
 }
 
 type bot struct {
@@ -45,6 +47,8 @@ type bot struct {
 	token, host, dir, managed string
 	client                    *http.Client
 	pbx                       func(context.Context, string) (string, error)
+	language, languageFile    string
+	pending                   []string
 }
 
 func main() {
@@ -57,11 +61,12 @@ func main() {
 		log.Fatal("Set BOT_ADMIN_ID, BOT_TOKEN and SIP_HOST (IPv4) in .local/bot.env")
 	}
 	b := bot{owner: owner, token: cfg["BOT_TOKEN"], host: cfg["SIP_HOST"], dir: "sessions", managed: ".local/pbx/managed", pbx: asterisk, client: &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	b.loadLanguage(os.Getenv("BOT_LANGUAGE_FILE"), cfg["BOT_LANGUAGE_FILE"])
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	var offset int64
 	for ctx.Err() == nil {
-		updates, err := b.api(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 25, "allowed_updates": []string{"message"}, "limit": 10})
+		updates, err := b.api(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 25, "allowed_updates": []string{"message", "callback_query"}, "limit": 10})
 		if err != nil {
 			log.Print("Bot API polling failed; check token and webhook settings")
 			select {
@@ -73,26 +78,55 @@ func main() {
 		}
 		for _, u := range updates {
 			offset = u.ID + 1
-			reply := b.handle(ctx, u)
-			if reply == "" {
-				continue
-			}
-			for len(reply) > 0 {
-				n := min(len(reply), 3900)
-				if n < len(reply) {
-					n = strings.LastIndexByte(reply[:n], '\n') + 1
-					if n == 0 {
-						n = 3900
-					}
-				}
-				if _, err = b.api(ctx, "sendMessage", map[string]any{"chat_id": owner, "text": reply[:n], "protect_content": true, "disable_notification": true}); err != nil {
-					log.Print("Bot reply not delivered; check managed accounts before retrying")
-					break
-				}
-				reply = reply[n:]
-			}
+			b.process(ctx, u)
 		}
 	}
+}
+
+func (b *bot) process(ctx context.Context, u update) {
+	if b.owner <= 0 {
+		return
+	}
+	var r reply
+	if q := u.Callback; q != nil {
+		if q.ID == "" || q.From.ID != b.owner || !b.private(q.Message) {
+			return
+		}
+		if _, err := b.api(ctx, "answerCallbackQuery", map[string]string{"callback_query_id": q.ID}); err != nil {
+			log.Print("Could not acknowledge button")
+		}
+		r = b.press(q.Data)
+	} else {
+		m := u.Message
+		if m.From.ID != b.owner || !b.private(m) || m.Text == "" {
+			return
+		}
+		r = b.handle(ctx, m.Text)
+	}
+	for len(r.text) > 0 {
+		n := min(len(r.text), 3900)
+		if n < len(r.text) {
+			if end := strings.LastIndexByte(r.text[:n], '\n'); end >= 0 {
+				n = end + 1
+			} else {
+				for !utf8.RuneStart(r.text[n]) {
+					n--
+				}
+			}
+		}
+		payload := map[string]any{"chat_id": b.owner, "text": r.text[:n], "protect_content": true, "disable_notification": true}
+		if n == len(r.text) && len(r.rows) > 0 {
+			payload["reply_markup"] = map[string]any{"inline_keyboard": r.rows}
+		}
+		if _, err := b.api(ctx, "sendMessage", payload); err != nil {
+			log.Print("Bot reply not delivered; check managed accounts before retrying")
+			break
+		}
+		r.text = r.text[n:]
+	}
+}
+func (b *bot) private(m message) bool {
+	return m.Chat.Type == "private" && m.Chat.ID == b.owner && len(m.Forward) == 0
 }
 
 func (b *bot) api(ctx context.Context, method string, payload any) ([]update, error) {
@@ -123,48 +157,4 @@ func (b *bot) api(ctx context.Context, method string, payload any) ([]update, er
 		err = json.Unmarshal(envelope.Result, &updates)
 	}
 	return updates, err
-}
-
-var account = regexp.MustCompile(`^1[0-9]{2}$`)
-var shortcut = regexp.MustCompile(`^7[0-9]{2}$`)
-
-func (b *bot) handle(ctx context.Context, u update) string {
-	m := u.Message
-	if b.owner <= 0 || m.From.ID != b.owner || m.Chat.Type != "private" || m.Chat.ID != b.owner || len(m.Forward) > 0 {
-		return ""
-	}
-	a := strings.Fields(m.Text)
-	if len(a) < 2 || !account.MatchString(a[1]) || a[1] == "100" {
-		return help
-	}
-	if a[0] == "/new" && len(a) == 2 && a[1] != "101" {
-		return b.create(ctx, a[1])
-	}
-	switch a[0] {
-	case "/set", "/delete":
-		if len(a) < 3 || !shortcut.MatchString(a[2]) {
-			return help
-		}
-	case "/list":
-	default:
-		return help
-	}
-	if a[1] != "101" && !b.exists(ctx, a[1]) {
-		return "Абонент не найден или АТС недоступна."
-	}
-	a[0] = strings.TrimPrefix(a[0], "/")
-	var out strings.Builder
-	if err := speeddial.Command(b.dir, a, &out); err != nil {
-		return "Не удалось выполнить команду. Проверьте данные.\n" + help
-	}
-	if a[0] == "list" {
-		if out.Len() == 0 {
-			return "Справочник пуст."
-		}
-		return out.String()
-	}
-	if a[0] == "delete" {
-		return "Запись удалена."
-	}
-	return "Сохранено. На телефоне " + a[1] + " наберите " + a[2] + "."
 }

@@ -21,7 +21,7 @@ elif [[ $# != 1 ]] || ! valid_ip "$1" || [[ ! $1 =~ ^(10\.|192\.168\.|172\.(1[6-
   echo 'Usage: bash deploy/init-ubuntu.sh PRIVATE_VPN_IPV4 or --direct VPS_IPV4 HOME_WAN_IPV4' >&2
   exit 1
 fi
-for dir in sessions config .local .local/pbx .local/pbx/managed; do
+for dir in sessions sessions/speeddial config .local .local/pbx .local/pbx/managed; do
   if [[ -L $dir ]]; then echo "Refusing symlink $dir" >&2; exit 1; fi
 done
 for file in .env .local/bot.env .local/pbx/pjsip.conf config/config.yaml; do
@@ -49,9 +49,10 @@ RULE
   printf '[Service]\nExecStartPre=%s\n' "$guard" >"$dropin/tg2sip-wan.conf"
   systemctl daemon-reload
 fi
-mkdir -p sessions config .local/pbx/managed
+mkdir -p sessions/speeddial config .local/pbx/managed
 test -s .env.example || { echo 'Missing or empty .env.example' >&2; exit 1; }
 gateway=$(openssl rand -hex 24)
+http_token=$(openssl rand -hex 32)
 phone=$(openssl rand -hex 16)
 install -m 600 config.example.yaml config/config.yaml
 install -m 600 /dev/null .env
@@ -60,6 +61,7 @@ install -m 600 /dev/null .env
   while IFS= read -r line || [[ -n $line ]]; do
     case "$line" in
       SIP_PASSWORD=*) line="SIP_PASSWORD=$gateway" ;;
+      HTTP_TOKEN=*) line="HTTP_TOKEN=$http_token" ;;
       CONFIG_PATH=*) line='CONFIG_PATH=/app/config/config.yaml' ;;
       SESSION_DIR=*) line='SESSION_DIR=/app/sessions' ;;
     esac
@@ -123,5 +125,5 @@ remove_existing=yes
 EOF
 chmod 600 .local/bot.env .local/pbx/pjsip.conf
 if (( EUID == 0 )); then
-  chown 1000 sessions config config/config.yaml .local/pbx/managed .local/pbx/pjsip.conf .local/bot.env
+  chown 1000 sessions sessions/speeddial config config/config.yaml .local/pbx/managed .local/pbx/pjsip.conf .local/bot.env
 fi

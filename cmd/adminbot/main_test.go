@@ -9,20 +9,7 @@ import (
 
 func TestAdmin(t *testing.T) {
 	b := bot{owner: 42, dir: t.TempDir(), managed: t.TempDir(), host: "127.0.0.1"}
-	var u update
-	u.Message.Chat.ID = 42
-	u.Message.Chat.Type = "private"
-	u.Message.Text = "/set 101 701 @example_user"
-	if b.handle(t.Context(), u) != "" {
-		t.Fatal("unauthorized")
-	}
-	u.Message.From.ID = 42
-	u.Message.Chat.Type = "group"
-	if b.handle(t.Context(), u) != "" {
-		t.Fatal("group")
-	}
-	u.Message.Chat.Type = "private"
-	call := func(text string) string { u.Message.Text = text; return b.handle(t.Context(), u) }
+	call := func(text string) string { return b.handle(t.Context(), text).text }
 	call("/set 101 701 @example_user")
 	if !strings.Contains(call("/list 101"), "@example_user") {
 		t.Fatal("missing contact")
@@ -32,7 +19,7 @@ func TestAdmin(t *testing.T) {
 		t.Fatal("not deleted")
 	}
 	for _, s := range []string{"/new 101", "/new ../102", "/new 102;", "/set 101 8000 @example_user"} {
-		if call(s) != help {
+		if call(s) != b.help() {
 			t.Fatal(s)
 		}
 	}

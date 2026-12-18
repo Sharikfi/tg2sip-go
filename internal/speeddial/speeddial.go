@@ -21,7 +21,7 @@ func validNumber(number string) bool { return number != "8000" && numberRE.Match
 
 func openBook(dir, account string, create bool) (*os.Root, error) {
 	if !accountRE.MatchString(account) {
-		return nil, errors.New("SIP account must contain 1–32 digits")
+		return nil, errors.New("SIP account must contain 1-32 digits")
 	}
 	if create {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -50,7 +50,7 @@ func openBook(dir, account string, create bool) (*os.Root, error) {
 
 func Lookup(dir, account, number string) (string, error) {
 	if !validNumber(number) {
-		return "", errors.New("expected 1–4 digits; 8000 is reserved")
+		return "", errors.New("expected 1-4 digits; 8000 is reserved")
 	}
 	book, err := openBook(dir, account, false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -134,7 +134,7 @@ func Command(dir string, args []string, out io.Writer) error {
 	}
 	op, account := args[0], args[1]
 	if op != "list" && !validNumber(args[2]) {
-		return errors.New("expected 1–4 digits; 8000 is reserved")
+		return errors.New("expected 1-4 digits; 8000 is reserved")
 	}
 	if op == "set" && !ValidateTarget(args[3]) {
 		return errors.New("expected Telegram user ID, @username or +phone")

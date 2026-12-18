@@ -1,4 +1,7 @@
 name: tg2sip-local
+volumes:
+  pbx-run:
+  bot-state:
 services:
   pbx:
     image: andrius/asterisk@sha256:6ef1eb2dd14f34c4b5d226cd05a98aeda000bcaf4ac05f49c6c199a09249f8b7
@@ -9,6 +12,7 @@ services:
       - "${VPN_IP:?Set VPN_IP in .env}:5060:5060/udp"
       - "${VPN_IP}:10000-10011:10000-10011/udp"
     volumes:
+      - pbx-run:/run/asterisk
       - ../.local/pbx/pjsip.conf:/etc/asterisk/pjsip.conf:ro
       - ../.local/pbx/managed:/etc/asterisk/managed:ro
       - ./extensions.conf:/etc/asterisk/extensions.conf:ro
@@ -18,6 +22,28 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+  adminbot:
+    build:
+      context: ..
+      dockerfile: deploy/adminbot.Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      BOT_LANGUAGE_FILE: /app/state/language
+    volumes:
+      - pbx-run:/run/asterisk:ro
+      - bot-state:/app/state
+      - ../.local/bot.env:/app/.local/bot.env:ro
+      - ../.local/pbx/managed:/app/.local/pbx/managed
+      - ../sessions/speeddial:/app/sessions/speeddial
+    depends_on:
+      pbx:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
   nats:
     image: nats:2.12.2-alpine
     restart: unless-stopped

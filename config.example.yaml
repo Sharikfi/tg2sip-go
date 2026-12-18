@@ -15,7 +15,7 @@ telegram:
     udp_p2p: true
     udp_reflector: true
     # Versions ntgcalls itself implements. 8/9 are required for older clients
-    # (Telegram Android etc); 12/13 are required for Telegram WebK — without
+    # (Telegram Android etc); 12/13 are required for Telegram WebK - without
     # them WebK calls fail with CALL_PROTOCOL_COMPAT_LAYER_INVALID. The
     # negotiated version is picked from the intersection with the peer's offer.
     library_versions: ["8.0.0", "9.0.0", "12.0.0", "13.0.0"]
@@ -23,7 +23,7 @@ telegram:
   # gateway, it dials the mapped SIP destination; callers not listed are declined.
   # Keys: numeric TG user id, "@username", or "+<phone>" (E.164). A phone key is
   # resolved to its user id at match time and imported as a contact (we can't see
-  # a caller's number, so we resolve the configured one instead) — the number
+  # a caller's number, so we resolve the configured one instead) - the number
   # must be a Telegram user. Values: a SIP extension (→ sip:<ext>@SIP_DOMAIN) or
   # a full sip: URI. A configured VIDEO_SOURCE_URL (e.g. a doorbell camera) is
   # also shown one-way to the caller.
