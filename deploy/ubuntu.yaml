@@ -6,13 +6,14 @@ services:
   pbx:
     image: andrius/asterisk@sha256:6ef1eb2dd14f34c4b5d226cd05a98aeda000bcaf4ac05f49c6c199a09249f8b7
     restart: unless-stopped
-    entrypoint: ["/usr/sbin/asterisk"]
+    entrypoint: ["/bin/bash", "/etc/asterisk/start-pbx.sh"]
     command: ["-f", "-U", "asterisk", "-G", "asterisk"]
     ports:
       - "${VPN_IP:?Set VPN_IP in .env}:5060:5060/udp"
       - "${VPN_IP}:10000-10011:10000-10011/udp"
     volumes:
       - pbx-run:/run/asterisk
+      - ./start-pbx.sh:/etc/asterisk/start-pbx.sh:ro
       - ../.local/pbx/pjsip.conf:/etc/asterisk/pjsip.conf:ro
       - ../.local/pbx/managed:/etc/asterisk/managed:ro
       - ./extensions.conf:/etc/asterisk/extensions.conf:ro

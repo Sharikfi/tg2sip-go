@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,5 +81,9 @@ func TestAdmin(t *testing.T) {
 	ok = true
 	if !strings.Contains(call("/new 102"), "Пароль:") || strings.Contains(call("/new 102"), "Пароль:") {
 		t.Fatal("creation or duplicate guard failed")
+	}
+	conf, err := os.ReadFile(filepath.Join(b.managed, "102.conf"))
+	if err != nil || !strings.Contains(string(conf), "context=atcom\nrtp_timeout=8\n") {
+		t.Fatal("missing phone RTP timeout", err)
 	}
 }

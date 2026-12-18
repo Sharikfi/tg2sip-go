@@ -78,6 +78,9 @@ cat >.local/pbx/pjsip.conf <<EOF
 type=transport
 protocol=udp
 bind=0.0.0.0:5060
+#include /run/asterisk/docker-net.conf
+external_signaling_address=$1
+external_signaling_port=5060
 
 [base](!)
 type=endpoint
@@ -106,6 +109,7 @@ remove_existing=yes
 
 [101](base)
 context=atcom
+rtp_timeout=8
 media_address=$1
 auth=phone-auth
 aors=101

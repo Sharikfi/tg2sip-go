@@ -258,6 +258,20 @@ dc exec pbx asterisk -rx 'pjsip show contacts'
 
 Check the phone has re-registered. If the bot does not respond, inspect `dc logs --tail 20 adminbot` privately. Never run two polling processes with the same token. The bot runs as UID 1000 inside its container, without requiring a matching host login. It has privileged access to Asterisk via `pbx-run`, but only the speed dial subdirectory of `sessions` is mounted. Keep `bot-state` to preserve the language selection. Do not use `dc down -v` for routine updates.
 
+#### SIP hangup behind Docker NAT
+
+The Ubuntu installer sets the SIP address that phones use for in-dialog requests such as `BYE`. The PBX derives `local_net` from its connected Docker routes at startup so the gateway keeps using internal addresses. Phone endpoints use `rtp_timeout=8` as a fallback if a phone disappears without hanging up. Disable silence suppression on phones that stop sending RTP during quiet periods.
+
+For an existing installation, back up `.local/pbx` first. Do not rerun the installer. In `.local/pbx/pjsip.conf`, add the following under `[udp]`, replacing the example address with the server IPv4 used by your phones. Replace any old static Docker `local_net` entry instead of duplicating it.
+
+```ini
+#include /run/asterisk/docker-net.conf
+external_signaling_address=192.0.2.10
+external_signaling_port=5060
+```
+
+Set `rtp_timeout=8` under each phone's `context=atcom` in that file and `.local/pbx/managed/*.conf`, not on the gateway. With no calls active, run `dc up -d --no-deps --force-recreate pbx` using the updated Compose file. Rebuild the bot with `dc up -d --no-deps --build adminbot` for future accounts. Check `dc exec pbx asterisk -rx 'pjsip show contacts'` and test hanging up from both ends.
+
 #### Telegram menu
 
 Send `/start` in the bot's private chat. Tap **Incoming calls** (Входящие звонки) to see the current route and choose one or two phones without selecting a language again. Opening the prompt does not change the route. Choose **Русский** or **English** to open the full menu in that language. Direct commands also work:

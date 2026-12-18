@@ -26,6 +26,7 @@ func (b *bot) exists(ctx context.Context, id string) bool {
 const endpoint = `[%[1]s]
 type=endpoint
 context=atcom
+rtp_timeout=8
 media_address=%[2]s
 disallow=all
 allow=alaw,ulaw
