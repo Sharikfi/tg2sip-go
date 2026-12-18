@@ -13,7 +13,7 @@ func TestMenu(t *testing.T) {
 	b := bot{owner: 42, dir: t.TempDir(), languageFile: filepath.Join(t.TempDir(), "language")}
 	send := func(text string) reply { return b.handle(t.Context(), text) }
 	r := send("/start")
-	if len(r.rows) != 1 || r.rows[0][1].Data != "en" {
+	if len(r.rows) != 2 || r.rows[0][1].Data != "en" || r.rows[1][0] != (button{"Входящие звонки", "inbound"}) {
 		t.Fatal(r)
 	}
 	if b.press("en").text != "Phone management" {
@@ -22,6 +22,13 @@ func TestMenu(t *testing.T) {
 	b.loadLanguage(b.languageFile, "")
 	if b.language != "en" {
 		t.Fatal("language not saved")
+	}
+	r = send("/start")
+	if r.rows[1][0].Text != "Incoming calls" || !strings.Contains(b.press(r.rows[1][0].Data).text, "101 102") {
+		t.Fatal(r)
+	}
+	if len(send("/language").rows) != 1 || len(b.pending) != 0 {
+		t.Fatal("language picker did not cancel routing")
 	}
 	b.press("set")
 	send("101")

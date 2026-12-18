@@ -131,7 +131,13 @@ func (b *bot) handle(ctx context.Context, text string) reply {
 	if strings.HasPrefix(fields[0], "/") {
 		b.pending = nil
 		op := strings.TrimPrefix(fields[0], "/")
-		if op == "start" || op == "language" {
+		if op == "start" {
+			r := languages()
+			r.text += b.tr("\nИли выберите, куда направлять входящие звонки: на один телефон или на два одновременно.", "\nOr choose whether incoming calls ring one phone or two at once.")
+			r.rows = append(r.rows, []button{{b.tr("Входящие звонки", "Incoming calls"), "inbound"}})
+			return r
+		}
+		if op == "language" {
 			return languages()
 		}
 		if op == "menu" || op == "cancel" {

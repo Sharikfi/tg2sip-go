@@ -260,7 +260,7 @@ Check the phone has re-registered. If the bot does not respond, inspect `dc logs
 
 #### Telegram menu
 
-Send `/start` and choose **Русский** or **English**. Use the inline buttons to create a subscriber, view shortcuts, save or delete an entry, or change language. Follow the prompts in the same chat. Direct commands also work:
+Send `/start` in the bot's private chat. Tap **Incoming calls** (Входящие звонки) to see the current route and choose one or two phones without selecting a language again. Opening the prompt does not change the route. Choose **Русский** or **English** to open the full menu in that language. Direct commands also work:
 
 | Command | Result |
 | --- | --- |
