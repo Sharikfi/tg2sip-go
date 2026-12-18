@@ -1,6 +1,7 @@
 name: tg2sip-local
 volumes:
   pbx-run:
+  voicemail:
   bot-state:
 services:
   pbx:
@@ -17,6 +18,9 @@ services:
       - ../.local/pbx/pjsip.conf:/etc/asterisk/pjsip.conf:ro
       - ../.local/pbx/managed:/etc/asterisk/managed:ro
       - ./extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./prompts:/opt/tg2sip/prompts:ro
+      - ./voicemail.sh:/var/lib/asterisk/agi-bin/voicemail.sh:ro
+      - voicemail:/var/spool/asterisk/voicemail
       - ./rtp.conf:/etc/asterisk/rtp.conf:ro
     healthcheck:
       test: ["CMD", "asterisk", "-rx", "core waitfullybooted"]

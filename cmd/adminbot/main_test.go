@@ -72,15 +72,37 @@ func TestAdmin(t *testing.T) {
 		}
 		return "Unable to find object 102.", nil
 	}
-	if strings.Contains(call("/new 102"), "Пароль:") {
+	create := func() string {
+		r := b.handle(t.Context(), "/new 102")
+		if !strings.Contains(r.text, "DND") || strings.Contains(r.text, "Пароль:") {
+			t.Fatal("expected language choice before creation")
+		}
+		return b.chooseVoice(t.Context(), r.rows[0][1].Data).text
+	}
+	if strings.Contains(create(), "Пароль:") {
 		t.Fatal("failed provision returned credentials")
 	}
 	if files, err := os.ReadDir(b.managed); err != nil || len(files) > 0 {
 		t.Fatal("rollback failed")
 	}
 	ok = true
-	if !strings.Contains(call("/new 102"), "Пароль:") || strings.Contains(call("/new 102"), "Пароль:") {
+	if !strings.Contains(create(), "Пароль:") || strings.Contains(create(), "Пароль:") {
 		t.Fatal("creation or duplicate guard failed")
+	}
+	if !strings.Contains(call("/dnd 102"), "English") {
+		t.Fatal("missing saved voice")
+	}
+	b.press("dnd")
+	call("101")
+	b.chooseVoice(t.Context(), "voice:dnd:102:both")
+	b.chooseVoice(t.Context(), "voice:dnd:101:ru")
+	if !strings.Contains(call("/dnd 101"), "Сейчас: Русский") || !strings.Contains(call("/dnd 102"), "Сейчас: English") {
+		t.Fatal("voice settings not isolated")
+	}
+	b.press("cancel")
+	b.chooseVoice(t.Context(), "voice:dnd:102:ru")
+	if !strings.Contains(call("/dnd 102"), "Сейчас: English") {
+		t.Fatal("cancelled voice change applied")
 	}
 	conf, err := os.ReadFile(filepath.Join(b.managed, "102.conf"))
 	if err != nil || !strings.Contains(string(conf), "context=atcom\nrtp_timeout=8\n") {

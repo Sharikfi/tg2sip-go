@@ -1,6 +1,22 @@
 # tg2sip-go
 
-Bridge one-to-one Telegram calls to a SIP PBX in either direction. The gateway signs in as a **Telegram user**, not a bot, and registers as a **SIP endpoint**. One instance handles one call at a time. Hanging up on either side ends the call.
+Make and receive Telegram calls on a desk phone or softphone. The gateway uses a **Telegram user account** for calls. A separate admin bot manages phones, speed dial and voicemail greetings. One gateway handles one Telegram call at a time.
+
+[Ubuntu installation](#production-deployment-on-ubuntu-2404-lts) · [Local setup](#quick-start-with-docker-compose) · [Register a phone](#4-register-the-phone) · [Numbers](#phone-numbers) · [Admin bot](#5-docker-admin-bot) · [Incoming calls](#choose-which-phone-rings-for-incoming-telegram-calls) · [Voicemail](#voicemail-and-message-indicator) · [Speed dial](#per-account-speed-dial) · [Personal accounts](#optional-personal-telegram-accounts) · [Development](#development)
+
+## Phone numbers
+
+The included Ubuntu Asterisk configuration uses these numbers:
+
+| Dial | Purpose |
+| --- | --- |
+| `101`-`199` | Call a registered SIP phone. `101` is the initial account. |
+| `600` | Test audio with the local echo service. |
+| `700`-`799` | Call a Telegram contact saved for this phone. |
+| `8000` | Call back the last incoming Telegram caller. |
+| `8001` | Listen to this phone's voicemail. Press `#` to skip a recording. |
+
+## How calls work
 
 - **SIP → Telegram:** dial a phone number, username or known user ID through the gateway. The PBX receives `180 Ringing` while Telegram connects, not an early `200 OK`. An unanswered call gets `480`; a second call gets `486`.
 - **Telegram → SIP:** route permitted callers to extensions or SIP URIs. The gateway waits for the SIP destination to answer before accepting the Telegram call. With no inbound routes, all incoming Telegram calls are declined.
@@ -278,7 +294,10 @@ Send `/start` in the bot's private chat. Tap **Incoming calls** (Входящи�
 
 | Command | Result |
 | --- | --- |
-| `/new 102` | Create an unused SIP account (102-199) and receive registration settings. |
+| `/new 102` | Choose a DND greeting language and create a SIP account (102-199). |
+| `/dnd 102` | View or change the greeting: Russian, English or both. |
+| `/inbound 101 102` | Ring both phones for the shared account's wildcard route. First answer wins. |
+| `/inbound reset` | Restore the configured wildcard route. |
 | `/set 101 701 @example_user` | Set shortcut 701 on phone 101. A known Telegram ID or +phone also works. |
 | `/list 101` | Show the phone's saved shortcuts. |
 | `/delete 101 701` | Remove the personal override. |
@@ -296,6 +315,27 @@ For parallel ringing, send `/inbound 101 102` or enter `101 102` in the **Incomi
 This changes only the shared Telegram account's existing `"*"` rule. It does not enable incoming calls, replace caller-specific routes or redirect personal sessions. Do not select an extension bound to a personal session. The extension must be registered to ring; check `dc exec pbx asterisk -rx 'pjsip show contacts'`.
 
 **Gateway v1.0.1 and older bots:** the command is unavailable. To move an existing catch-all from 101 to 102, edit `config/config.yaml` under `telegram.inbound_routes`, changing only `"*": "101"` to `"*": "102"`. Do not add a wildcard to a restricted allowlist. When idle, run `dc restart gateway` and check `curl -fsS --retry 5 --retry-all-errors http://127.0.0.1:18080/readyz`. No new Telegram login is needed.
+
+### Voicemail and message indicator
+
+When a registered destination is busy, declines, returns SIP 480 or does not answer within 30 seconds, Asterisk plays the selected greeting. Phones may use the same response for DND and manual rejection. If two phones ring, the other phone can still answer. The first registered destination in the pair owns the mailbox. With neither phone registered, the call fails instead of recording.
+
+After the beep, speak for up to two minutes. Hang up or press `#` to finish. Six seconds of silence also ends recording. The greeting language is independent of the bot interface. Use `/menu` → **DND language** or `/dnd 102` to change it. Existing accounts default to Russian followed by English.
+
+Dial **8001** from the receiving SIP account. Russian prompts announce the unread count and each message number. Newest unread messages play first, followed by previously heard messages. Press `#` during a recording to skip it. Only a complete playback marks it heard. The final beep means the mailbox has finished playing. Anyone with access to that SIP account can listen.
+
+On the phone, enable MWI (Message Waiting Indicator) and set the voicemail key to `8001`. Asterisk sends unsolicited SIP NOTIFY with new and heard counts. The lamp clears after the last new message is heard. Some phones only show an envelope. The phone must be registered and accept unsolicited notifications.
+
+Recordings and `.heard` markers live in the private `voicemail` Docker volume, not in Telegram. Older recordings without markers count as new. Back up this volume, monitor disk usage and do not run `dc down -v`. Messages are not automatically deleted.
+
+**Upgrade:** Back up `.local/pbx` and the voicemail volume. In the endpoint section of each existing phone in `.local/pbx/pjsip.conf` and `.local/pbx/managed/*.conf`, add the following, replacing `102` with that phone's extension. Do not add these lines to the gateway or auth section.
+
+```ini
+mailboxes=102@tgvm
+voicemail_extension=8001
+```
+
+Run `chmod +x deploy/voicemail.sh`. With the lines idle, run `dc up -d --no-deps --force-recreate pbx` and `dc up -d --no-deps --build adminbot`. Verify registrations with `dc exec pbx asterisk -rx 'pjsip show contacts'`. Leave a message, then dial `8001` from the recipient's phone and check the lamp before and after playback.
 
 ### Maintenance and rollback
 

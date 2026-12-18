@@ -109,6 +109,8 @@ remove_existing=yes
 
 [101](base)
 context=atcom
+mailboxes=101@tgvm
+voicemail_extension=8001
 rtp_timeout=8
 media_address=$1
 auth=phone-auth

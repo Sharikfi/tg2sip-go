@@ -27,6 +27,8 @@ const endpoint = `[%[1]s]
 type=endpoint
 context=atcom
 rtp_timeout=8
+mailboxes=%[1]s@tgvm
+voicemail_extension=8001
 media_address=%[2]s
 disallow=all
 allow=alaw,ulaw
@@ -49,7 +51,7 @@ max_contacts=1
 remove_existing=yes
 `
 
-func (b *bot) create(ctx context.Context, id string) string {
+func (b *bot) create(ctx context.Context, id, lang string) string {
 	failed := b.tr("Не удалось создать абонента. Проверьте АТС и каталог managed.", "Could not create the account. Check the PBX and managed directory.")
 	out, err := b.pbx(ctx, "pjsip show endpoint "+id)
 	if err != nil {
@@ -74,7 +76,7 @@ func (b *bot) create(ctx context.Context, id string) string {
 		_ = root.Remove(name)
 		return failed
 	}
-	if _, err = b.pbx(ctx, "pjsip reload"); err != nil || !b.exists(ctx, id) {
+	if _, err = b.pbx(ctx, "pjsip reload"); err != nil || !b.exists(ctx, id) || saveVoice(root, id, lang) != nil {
 		if root.Remove(name) != nil {
 			return b.tr("Проверьте файл абонента вручную: откат не выполнен.", "Check the account file manually: rollback failed.")
 		}

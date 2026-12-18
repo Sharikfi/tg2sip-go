@@ -95,7 +95,11 @@ func (b *bot) process(ctx context.Context, u update) {
 		if _, err := b.api(ctx, "answerCallbackQuery", map[string]string{"callback_query_id": q.ID}); err != nil {
 			log.Print("Could not acknowledge button")
 		}
-		r = b.press(q.Data)
+		if strings.HasPrefix(q.Data, "voice:") {
+			r = b.chooseVoice(ctx, q.Data)
+		} else {
+			r = b.press(q.Data)
+		}
 	} else {
 		m := u.Message
 		if m.From.ID != b.owner || !b.private(m) || m.Text == "" {

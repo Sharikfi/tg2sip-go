@@ -47,6 +47,7 @@ func (b *bot) menu(text string) reply {
 		{{b.tr("Создать SIP-аккаунт", "Create SIP account"), "new"}, {b.tr("Мои контакты", "Speed dial list"), "list"}},
 		{{b.tr("Добавить контакт", "Set shortcut"), "set"}, {b.tr("Удалить контакт", "Delete shortcut"), "delete"}},
 		{{b.tr("Входящие звонки", "Incoming calls"), "inbound"}},
+		{{b.tr("Язык автоответчика", "DND language"), "dnd"}},
 		{{b.tr("Справка", "Help"), "help"}, {"Язык / Language", "language"}},
 	}}
 }
@@ -76,7 +77,7 @@ func (b *bot) press(data string) reply {
 		if err := os.WriteFile(b.languageFile, []byte(data), 0600); err != nil {
 			return b.menu(b.tr("Язык выбран, но не сохранён. Проверьте права доступа.", "Language selected but not saved. Check file permissions."))
 		}
-	case "inbound", "new", "list", "set", "delete":
+	case "inbound", "dnd", "new", "list", "set", "delete":
 		b.pending = []string{data}
 		return b.prompt("")
 	case "back":
@@ -155,12 +156,15 @@ func (b *bot) handle(ctx context.Context, text string) reply {
 				return b.menu(b.help())
 			}
 		}
-		return b.menu(b.execute(ctx, fields))
+		return b.submit(ctx, fields)
 	}
 	if len(b.pending) == 0 {
 		return b.menu(b.help())
 	}
 	op := b.pending[0]
+	if len(b.pending) == 2 && (op == "new" || op == "dnd") {
+		return b.submit(ctx, b.pending)
+	}
 	if len(fields) != 1 || !validInput(op, len(b.pending), fields[0]) {
 		return b.prompt(b.tr("Проверьте значение. ", "Invalid input. "))
 	}
@@ -168,12 +172,12 @@ func (b *bot) handle(ctx context.Context, text string) reply {
 	if len(b.pending) <= arguments(op) {
 		return b.prompt("")
 	}
-	return b.menu(b.execute(ctx, b.pending))
+	return b.submit(ctx, b.pending)
 }
 
 func arguments(op string) int {
 	switch op {
-	case "inbound", "new", "list":
+	case "inbound", "dnd", "new", "list":
 		return 1
 	case "delete":
 		return 2
@@ -211,9 +215,6 @@ func (b *bot) execute(ctx context.Context, a []string) string {
 			return b.tr("Восстановлен маршрут из config.yaml.", "Restored the route from config.yaml.")
 		}
 		return fmt.Sprintf(b.tr("Сохранено: * → %s. Действует только для общего аккаунта при включённом правиле * в config.yaml.", "Saved: * → %s. Only applies to the shared account with * enabled in config.yaml."), a[1])
-	}
-	if a[0] == "new" {
-		return b.create(ctx, a[1])
 	}
 	if a[1] != "101" && !b.exists(ctx, a[1]) {
 		return b.tr("Абонент не найден или АТС недоступна.", "Account not found or PBX unavailable.")
