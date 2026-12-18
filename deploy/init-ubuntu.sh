@@ -2,24 +2,34 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ $(id -u) != 1000 || $# != 1 || ! $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9.]+$ ]]; then
+if [[ $(id -u) != 1000 ]]; then
+  echo 'Run as UID 1000, without sudo. Check with id -u.' >&2
+  exit 1
+fi
+if [[ $# != 1 || ! $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9.]+$ ]]; then
   echo 'Run as UID 1000: bash deploy/init-ubuntu.sh PRIVATE_VPN_IPV4' >&2
   exit 1
 fi
 for file in .env .local/bot.env .local/pbx/pjsip.conf config/config.yaml; do
-  if [[ -e $file ]]; then echo "Refusing to replace $file" >&2; exit 1; fi
+  if [[ -L $file || -s $file || ( -e $file && ! -f $file ) ]]; then echo "Refusing to replace $file" >&2; exit 1; fi
 done
 mkdir -p sessions config .local/pbx/managed
-cp config.example.yaml config/config.yaml
+test -s .env.example || { echo 'Missing or empty .env.example' >&2; exit 1; }
 gateway=$(openssl rand -hex 24)
 phone=$(openssl rand -hex 16)
-cat >.env <<EOF
-VPN_IP=$1
-TG_API_ID=
-TG_API_HASH=
-SIP_USERNAME=tg2sip
-SIP_PASSWORD=$gateway
-EOF
+install -m 600 config.example.yaml config/config.yaml
+install -m 600 /dev/null .env
+{
+  printf 'VPN_IP=%s\n' "$1"
+  while IFS= read -r line || [[ -n $line ]]; do
+    case "$line" in
+      SIP_PASSWORD=*) line="SIP_PASSWORD=$gateway" ;;
+      CONFIG_PATH=*) line='CONFIG_PATH=/app/config/config.yaml' ;;
+      SESSION_DIR=*) line='SESSION_DIR=/app/sessions' ;;
+    esac
+    printf '%s\n' "$line"
+  done <.env.example
+} >.env
 cat >.local/bot.env <<EOF
 BOT_TOKEN=
 BOT_ADMIN_ID=
