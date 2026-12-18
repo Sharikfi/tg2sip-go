@@ -160,13 +160,13 @@ Set `TG_API_ID` and `TG_API_HASH` from [Telegram API development tools](https://
 
 ### 3. Authenticate, start and verify
 
-Run from `/opt/tg2sip-go`. Define `dc` again in each new shell. Never print the expanded Compose configuration or share login codes. Stop any old gateway using the same Telegram account before cutover.
+Run from `/opt/tg2sip-go`. Ubuntu uses the prebuilt Linux amd64 gateway with NTgCalls; no Go compiler is needed. If GHCR denies access, replace `dc pull gateway` with `sudo -E bash deploy/download.sh gateway` to verify and load the same image from [GitHub Releases](https://github.com/Sharikfi/tg2sip-go/releases). Define `dc` again in each new shell. Never print the expanded Compose configuration or share login codes. Stop any old gateway using the same Telegram account before cutover.
 
 ```bash
 dc() { sudo docker compose --env-file .env -f deploy/ubuntu.yaml "$@"; }
 dc config --quiet
 dc up -d --wait pbx nats
-dc build gateway
+dc pull gateway
 dc run --rm --no-deps gateway check
 dc run --rm --no-deps gateway auth
 dc up -d gateway
@@ -182,16 +182,11 @@ On the ATCOM enable registration, set server `10.77.0.1` (your VPN address), por
 
 ### 5. Optional admin bot with automatic startup
 
-Create a dedicated bot via `@BotFather` (`/newbot`). Edit `.local/bot.env`: set `BOT_TOKEN`, your own numeric `BOT_ADMIN_ID` and confirm `SIP_HOST`. Only that administrator's private chat is accepted. The bot uses outbound polling, not a public webhook. This host service needs Docker access, equivalent to root. Skip it if that is not acceptable. Build with the Go container without mounting any private directories:
+Create a dedicated bot via `@BotFather` (`/newbot`). Edit `.local/bot.env`: set `BOT_TOKEN`, your own numeric `BOT_ADMIN_ID` and confirm `SIP_HOST`. Only that administrator's private chat is accepted. The bot uses outbound polling, not a public webhook. This host service needs Docker access, equivalent to root. Skip it if that is not acceptable. Download the checksum-verified Linux amd64 binary:
 
 ```bash
 nano .local/bot.env
-mkdir -p .local/bin
-sudo docker run --rm -v "$PWD/go.mod:/src/go.mod:ro" -v "$PWD/go.sum:/src/go.sum:ro" \
-  -v "$PWD/cmd:/src/cmd:ro" -v "$PWD/internal:/src/internal:ro" \
-  -v "$PWD/.local/bin:/out" -w /src golang:1.27.5-bookworm \
-  go build -trimpath -o /out/adminbot.new ./cmd/adminbot
-sudo mv .local/bin/adminbot.new .local/adminbot
+sudo -E bash deploy/download.sh bot
 if [ "$(id -u)" = 0 ]; then
   apt install -y acl
   setfacl -m u:1000:--x /opt/tg2sip-go .local .local/pbx
@@ -222,7 +217,7 @@ Send `/start`, then `/list 101`. Use `/new 102` to provision a second endpoint, 
 
 ### Maintenance and rollback
 
-Record the deployed Git SHA and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc build gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Rebuild the optional bot as above and run `sudo systemctl restart tg2sip-adminbot` if changed. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.
+Record the deployed Git SHA and image tag and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. For a new release, set `export TG2SIP_VERSION=v1.0.0` (replace with the published tag), and persist the same `TG2SIP_VERSION` in `.env` for Compose. Use `sudo --preserve-env=TG2SIP_VERSION docker compose` in `dc` when overriding the version from the shell. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc pull gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Download the optional bot as above and run `sudo systemctl restart tg2sip-adminbot` if changed. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.
 
 ## Moving an existing Asterisk lab to a Linux VPS
 
