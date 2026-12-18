@@ -25,7 +25,7 @@ const help = `Управление телефонией
 /set 101 701 @username — сохранить контакт
 /list 101 — показать быстрый набор
 /delete 101 701 — убрать контакт
-101 — логин телефона, 701 — что набрать (666 или 700–799). Вместо @username можно указать Telegram ID или +номер.`
+101 — логин телефона, 701 — что набрать (700–799). Вместо @username можно указать Telegram ID или +номер.`
 
 type update struct {
 	ID      int64 `json:"update_id"`
@@ -126,7 +126,7 @@ func (b *bot) api(ctx context.Context, method string, payload any) ([]update, er
 }
 
 var account = regexp.MustCompile(`^1[0-9]{2}$`)
-var shortcut = regexp.MustCompile(`^(666|7[0-9]{2})$`)
+var shortcut = regexp.MustCompile(`^7[0-9]{2}$`)
 
 func (b *bot) handle(ctx context.Context, u update) string {
 	m := u.Message

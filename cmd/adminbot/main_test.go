@@ -12,7 +12,7 @@ func TestAdmin(t *testing.T) {
 	var u update
 	u.Message.Chat.ID = 42
 	u.Message.Chat.Type = "private"
-	u.Message.Text = "/set 101 666 @example_user"
+	u.Message.Text = "/set 101 701 @example_user"
 	if b.handle(t.Context(), u) != "" {
 		t.Fatal("unauthorized")
 	}
@@ -23,11 +23,11 @@ func TestAdmin(t *testing.T) {
 	}
 	u.Message.Chat.Type = "private"
 	call := func(text string) string { u.Message.Text = text; return b.handle(t.Context(), u) }
-	call("/set 101 666 @example_user")
+	call("/set 101 701 @example_user")
 	if !strings.Contains(call("/list 101"), "@example_user") {
 		t.Fatal("missing contact")
 	}
-	call("/delete 101 666")
+	call("/delete 101 701")
 	if strings.Contains(call("/list 101"), "@example_user") {
 		t.Fatal("not deleted")
 	}

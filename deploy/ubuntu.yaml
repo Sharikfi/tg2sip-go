@@ -1,0 +1,53 @@
+name: tg2sip-local
+services:
+  pbx:
+    image: andrius/asterisk@sha256:6ef1eb2dd14f34c4b5d226cd05a98aeda000bcaf4ac05f49c6c199a09249f8b7
+    restart: unless-stopped
+    entrypoint: ["/usr/sbin/asterisk"]
+    command: ["-f", "-U", "asterisk", "-G", "asterisk"]
+    ports:
+      - "${VPN_IP:?Set VPN_IP in .env}:5060:5060/udp"
+      - "${VPN_IP}:10000-10011:10000-10011/udp"
+    volumes:
+      - ../.local/pbx/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ../.local/pbx/managed:/etc/asterisk/managed:ro
+      - ./extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./rtp.conf:/etc/asterisk/rtp.conf:ro
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core waitfullybooted"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  nats:
+    image: nats:2.12.2-alpine
+    restart: unless-stopped
+    command: ["--http_port", "8222"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  gateway:
+    build: ..
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      SIP_DOMAIN: pbx
+      SIP_REGISTRAR: pbx:5060
+      HTTP_LISTEN: 0.0.0.0:8080
+      NATS_URL: nats://nats:4222
+    init: true
+    entrypoint: ["sh", "-ec", "export SIP_BIND_ADDRESS=$$(hostname -i | cut -d' ' -f1); exec tg2sip \"$$@\"", "gateway"]
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ../config:/app/config:ro
+      - ../sessions:/app/sessions
+    depends_on:
+      pbx:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

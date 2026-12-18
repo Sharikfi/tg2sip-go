@@ -85,6 +85,140 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 `/healthz` checks the HTTP service. `/readyz` returns `200` when Telegram is authorized and SIP is registered, otherwise `503`. On Asterisk, `asterisk -rx 'pjsip show contacts'` should show a contact for the gateway. Stop with `docker compose down`; the bind-mounted session persists.
 
+## Production deployment on Ubuntu 24.04 LTS
+
+Use a dedicated **amd64** server, a trusted sudo user with `id -u` equal to `1000` (the UID of both containers), and a working VPN to the phone's LAN. Example: the VPS owns `10.77.0.1` on WireGuard and the phone's router routes that address through the tunnel. Verify the VPN interface comes up before Docker after reboot. Restrict UDP 5060 and 10000–10011 to authorized phones over the VPN. Do not allow public SIP/RTP, NATS or HTTP. Docker published ports can bypass UFW; enforce the policy upstream and in Docker's forwarding rules. Never substitute a public address or `0.0.0.0`.
+
+This is a standalone stack with Asterisk, NATS and the gateway. Do not start the default Compose file alongside it. No files from a previous installation are required.
+
+### 1. Install Docker and clone the project
+
+On a fresh Ubuntu 24.04 host, run as the non-root user above:
+
+```bash
+sudo apt update
+sudo apt install -y ca-certificates curl git openssl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: noble
+Components: stable
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo docker compose version
+sudo install -d -m 700 -o "$USER" /opt/tg2sip-go
+git clone https://github.com/Sharikfi/tg2sip-go.git /opt/tg2sip-go
+cd /opt/tg2sip-go
+git rev-parse HEAD
+```
+
+### 2. Generate private configuration once
+
+```bash
+ip -4 addr show
+bash deploy/init-ubuntu.sh 10.77.0.1   # replace with the VPS VPN address
+nano .env
+nano config/config.yaml
+```
+
+Set `TG_API_ID` and `TG_API_HASH` from [Telegram API development tools](https://my.telegram.org/apps). Keep the generated gateway password. To accept incoming calls, replace `inbound_routes: {}` under `telegram:` with the following, using the allowed caller's real Telegram ID. Leave it empty for outbound only.
+
+```yaml
+  inbound_routes:
+    "123456789": "101"
+  outbound_routes: {}
+```
+
+### 3. Authenticate, start and verify
+
+Run from `/opt/tg2sip-go`. Define `dc` again in each new shell. Never print the expanded Compose configuration or share login codes. Stop any old gateway using the same Telegram account before cutover.
+
+```bash
+dc() { sudo docker compose --env-file .env -f deploy/ubuntu.yaml "$@"; }
+dc config --quiet
+dc up -d --wait pbx nats
+dc build gateway
+dc run --rm --no-deps gateway check
+dc run --rm --no-deps gateway auth
+dc up -d gateway
+dc ps
+curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:18080/readyz
+```
+
+Enter the phone number, optional two-step password and Telegram code in the interactive terminal. For optional `subscriber_sessions`, also run `dc run --rm --no-deps gateway auth -subscriber 102` for each configured phone before `dc up -d gateway`. Do not repeat authorization on ordinary restarts.
+
+### 4. Register the phone
+
+On the ATCOM enable registration, set server `10.77.0.1` (your VPN address), port `5060`, UDP, SIP user and authentication ID `101`, codecs PCMA/PCMU. Use **only** the password under `[phone-auth]` in `.local/pbx/pjsip.conf`, not the gateway password. Inspect it privately. Save and check that `dc exec pbx asterisk -rx 'pjsip show contacts'` lists both `101` and `tg2sip`. Dial `600` for echo, then save a real contact with `dc exec gateway tg2sip dial set 101 701 @example_user` and dial `701`. Test incoming calls, hangup and `8000` separately.
+
+### 5. Optional admin bot with automatic startup
+
+Create a dedicated bot via `@BotFather` (`/newbot`). Edit `.local/bot.env`: set `BOT_TOKEN`, your own numeric `BOT_ADMIN_ID` and confirm `SIP_HOST`. Only that administrator's private chat is accepted. The bot uses outbound polling, not a public webhook. This host service needs Docker access, equivalent to root. Skip it if that is not acceptable. Build with the Go container without mounting any private directories:
+
+```bash
+nano .local/bot.env
+mkdir -p .local/bin
+sudo docker run --rm -v "$PWD/go.mod:/src/go.mod:ro" -v "$PWD/go.sum:/src/go.sum:ro" \
+  -v "$PWD/cmd:/src/cmd:ro" -v "$PWD/internal:/src/internal:ro" \
+  -v "$PWD/.local/bin:/out" -w /src golang:1.27.5-bookworm \
+  go build -trimpath -o /out/adminbot.new ./cmd/adminbot
+sudo mv .local/bin/adminbot.new .local/adminbot
+sudo tee /etc/systemd/system/tg2sip-adminbot.service >/dev/null <<EOF
+[Unit]
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+User=$(id -un)
+SupplementaryGroups=docker
+WorkingDirectory=/opt/tg2sip-go
+ExecStart=/opt/tg2sip-go/.local/adminbot
+Restart=on-failure
+RestartSec=10
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now tg2sip-adminbot
+sudo systemctl status tg2sip-adminbot --no-pager
+```
+
+Send `/start`, then `/list 101`. Use `/new 102` to provision a second endpoint, or `/set 101 701 @example_user` to save a shortcut. Delete password messages after setup. The bot does not change VPN access.
+
+### Maintenance and rollback
+
+Record the deployed Git SHA and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc build gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Rebuild the optional bot as above and run `sudo systemctl restart tg2sip-adminbot` if changed. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.
+
+## Moving an existing Asterisk lab to a Linux VPS
+
+The public Compose file only starts the gateway and NATS. To move all three services, install Docker Engine with Compose v2 on the VPS and clone the repository. Transfer `.local/compose.yaml`, `.local/pbx/`, `.env` and `config/config.yaml` privately over SSH. Do not copy `sessions/` if you want a fresh login and empty personal directories. Clear any shared `outbound_routes` and remove custom dial plan exceptions you do not want. Keep the bot token separate in `.local/bot.env`.
+
+Use a private VPN address reachable from the phone's router. Replace the old LAN address in the PBX port bindings, endpoint `media_address` settings and bot `SIP_HOST`. Keep SIP and RTP restricted to trusted VPN peers. Verify the PBX can read all mounted configuration files. Set `restart: unless-stopped` on each service. Stop the old gateway before switching over.
+
+```sh
+# From the project root on the VPS, with the private files in place:
+sudo install -d -m 700 -o 1000 -g 1000 sessions
+mkdir -p .local/pbx/managed
+chmod 600 .env .local/bot.env
+docker compose -f .local/compose.yaml config --quiet
+docker compose -f .local/compose.yaml up -d --wait pbx nats
+docker compose -f .local/compose.yaml build gateway
+docker compose -f .local/compose.yaml run --rm --no-deps gateway check
+docker compose -f .local/compose.yaml run --rm --no-deps gateway auth
+docker compose -f .local/compose.yaml up -d gateway
+curl -fsS http://127.0.0.1:18080/readyz
+```
+
+For personal sessions, run `auth -subscriber ACCOUNT` for each binding before starting the gateway. Register the phone on the VPN address, UDP 5060, with its own extension and password. Verify `docker compose -f .local/compose.yaml exec pbx asterisk -rx 'pjsip show contacts'` lists both endpoints. Test `600` before calling Telegram.
+
+The admin bot is a separate host process. Build it with `go build -o adminbot ./cmd/adminbot` and run `./adminbot` from the project root under a service supervisor. Set its working directory to the clone. Verify the service user can run Docker, share `sessions/speeddial` with UID 1000 and create files readable by Asterisk in `.local/pbx/managed` (new files are mode 0600). Docker access is privileged. Do not expose the Docker API to the network.
+
 ## Local echo test
 
 Use a **second Telegram account** to call the gateway. No softphone is needed for this test. On the PBX, create a dedicated context for the gateway and add this extension to `extensions.conf`:
@@ -229,10 +363,10 @@ exten => _1XX,1,GotoIf($["${CHANNEL(endpoint)}" != "tg2sip"]?prepare)
 
 Run `go run ./cmd/adminbot` on the Docker host from the repository root, not in the gateway. It uses a separate BotFather bot with long polling (no webhook). Create `.local/bot.env` with `BOT_TOKEN`, `BOT_ADMIN_ID` (the administrator's numeric Telegram user ID) and `SIP_HOST` (the PBX IPv4 address reachable by phones). Keep the file private. Only the configured administrator's private chat is accepted.
 
-The bot expects the `tg2sip-local-pbx-1` container, the `atcom` context above, and `.local/pbx/managed` mounted read-only at `/etc/asterisk/managed`. Add `#tryinclude managed/*.conf` to `pjsip.conf`. Route `666` like `7XX` if needed. The Docker host must be able to run `docker exec` and write the managed directory and `sessions/speeddial`.
+The bot expects the `tg2sip-local-pbx-1` container, the `atcom` context above, and `.local/pbx/managed` mounted read-only at `/etc/asterisk/managed`. Add `#tryinclude managed/*.conf` to `pjsip.conf`. The Docker host must be able to run `docker exec` and write the managed directory and `sessions/speeddial`.
 
 - `/new 102` provisions an unused account (102–199), reloads PJSIP and returns the registration settings. Delete the message after setup: Telegram bot chats are not end-to-end encrypted. The password remains in the private Asterisk configuration.
-- `/set 102 701 @example_user`, `/list 102`, `/delete 102 701` manage shortcuts for the existing phone `101` or a newly provisioned account. Use `666` or `700`–`799`.
+- `/set 102 701 @example_user`, `/list 102`, `/delete 102 701` manage shortcuts for the existing phone `101` or a newly provisioned account. Use `700`–`799`.
 
 Provisioning does not open firewall ports or change inbound Telegram routing. Allow only trusted phone addresses and configure incoming routes separately.
 
