@@ -39,6 +39,7 @@ type Telegram struct {
 	SessionName         string            `yaml:"session_name"`
 	CallProtocol        Protocol          `yaml:"call_protocol"`
 	InboundRoutes       map[string]string `yaml:"inbound_routes"`
+	SubscriberSessions  map[string]string `yaml:"subscriber_sessions"`
 	OutboundRoutes      map[string]string `yaml:"outbound_routes"`
 }
 type Protocol struct {
@@ -185,6 +186,13 @@ func (c Config) Validate() error {
 	if c.Telegram.SessionName == "" || filepath.Base(c.Telegram.SessionName) != c.Telegram.SessionName || strings.ContainsAny(c.Telegram.SessionName, "/\\") {
 		return errors.New("invalid telegram.session_name")
 	}
+	seen := map[string]bool{strings.ToLower(c.Telegram.SessionName): true}
+	for account, name := range c.Telegram.SubscriberSessions {
+		if !subscriberID.MatchString(account) || !sessionID.MatchString(name) || seen[strings.ToLower(name)] {
+			return errors.New("invalid or duplicate telegram.subscriber_sessions binding")
+		}
+		seen[strings.ToLower(name)] = true
+	}
 	ptl := c.Telegram.CallProtocol
 	if ptl.MinLayer <= 0 || ptl.MaxLayer < ptl.MinLayer || len(ptl.LibraryVersions) == 0 {
 		return errors.New("invalid telegram.call_protocol")
@@ -208,6 +216,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
+var subscriberID = regexp.MustCompile(`^[0-9]{1,32}$`)
+var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var shortNumber = regexp.MustCompile(`^[0-9]{1,4}$`)
 
 func IsShortNumber(number string) bool { return shortNumber.MatchString(number) }

@@ -144,6 +144,24 @@ exten => _X.,1,Set(CALLERID(num)=${CHANNEL(endpoint)})
 
 Use numeric endpoint names and have the PBX set the SIP From user from the authenticated endpoint. Do not allow untrusted SIP traffic directly to the gateway. Per-account entries override shared YAML entries immediately and persist under `SESSION_DIR/speeddial`. Deleting an override restores the shared entry if present.
 
+### Optional personal Telegram accounts
+
+Under `telegram:` in `config/config.yaml`, map trusted SIP From users to unique session names, distinct from `session_name`:
+
+```yaml
+  subscriber_sessions:
+    "102": desk102
+```
+
+Authorize each new session from a private terminal before restarting the gateway. For the local lab:
+
+```sh
+docker compose -f .local/compose.yaml run --rm --no-deps gateway auth -subscriber 102
+docker compose -f .local/compose.yaml up -d --no-deps --force-recreate gateway
+```
+
+Use only a PBX that replaces the From user with the authenticated endpoint. Calls from 102, including `8000`, use `desk102`; unbound phones use the default session. The same inbound allowlist applies to all sessions, but personal calls always ring their owner. Default-session calls to a bound extension are rejected. All sessions must be authorized; losing a client stops the gateway rather than switching identities. The single-call limit remains shared.
+
 ### Per-account speed dial
 
 Syntax: `tg2sip dial set ACCOUNT NUMBER TARGET`. For example, in the local Docker lab:
@@ -166,7 +184,7 @@ docker compose exec gateway tg2sip dial list 101
 docker compose exec gateway tg2sip dial delete 101 701
 ```
 
-Dial `8000` to call the last Telegram user routed to this extension, including missed calls. This history resets on gateway restart. No history means no call. Optional `sip.rtp_timeout_seconds` ends a bridged call after a gap in incoming audio packets (default `0`, disabled). Leave it disabled if your equipment suppresses silence or stops RTP on hold.
+Dial `8000` to call the last Telegram user routed to this extension, including missed calls. The last routed caller's ID and available peer access hash are saved per extension next to the Telegram session and survive restarts. Keep these files private and remove them when switching accounts. No history means no call. Optional `sip.rtp_timeout_seconds` ends a bridged call after a gap in incoming audio packets (default `0`, disabled). Leave it disabled if your equipment suppresses silence or stops RTP on hold.
 
 Reload the dial plan. Dial `701` to reach the first contact. For the reverse direction, route the allowed Telegram ID to `101` in `inbound_routes` and define `exten => 101,1,Dial(PJSIP/101,35)` in the gateway's PBX context.
 
@@ -180,6 +198,32 @@ Reload the dial plan. Dial `701` to reach the first contact. For the reverse dir
 A numeric ID alone may not provide the access hash needed to call a stranger. Try a username or phone number instead. The gateway checks existing contacts, tries a read-only phone lookup and, if needed, imports a temporary contact. It retains that contact through call setup and attempts cleanup after failure or hangup. An invalid peer triggers at most one retry. Existing contacts are not deleted based on their name. Telegram privacy settings still apply.
 
 For Telegram → SIP, the INVITE includes `X-TG-ID` and, when available, `X-TG-FirstName`, `X-TG-LastName`, `X-TG-Username` (without `@`) and `X-TG-Phone` (without `+`). Treat these as personal data. Only trust headers received from your gateway. Set `behaviour.caller_id_in_tg_message: false` to disable the optional SIP caller notification sent to Telegram.
+
+## Show Telegram caller names on a desk phone
+
+In the gateway's Asterisk context, replace the simple `101` rule with this example. Only trust the headers on calls from the authenticated `tg2sip` endpoint. The phone shows the caller's name, then `@username` if the name is missing, otherwise `Telegram`. Returning a call via `8000` always reaches the most recent caller, not necessarily the selected call history entry.
+
+```ini
+[local]
+exten => _1XX,1,GotoIf($["${CHANNEL(endpoint)}" != "tg2sip"]?prepare)
+ same => n,Set(CALLERID(num)=8000)
+ same => n,Set(CALLERID(name)=Telegram)
+ same => n,Set(tg_name=${TRIM(${PJSIP_HEADER(read,X-TG-FirstName)} ${PJSIP_HEADER(read,X-TG-LastName)})})
+ same => n,GotoIf(${LEN(${tg_name})}?named)
+ same => n,Set(tg_nick=${PJSIP_HEADER(read,X-TG-Username)})
+ same => n,GotoIf(${LEN(${tg_nick})}?nick:prepare)
+ same => n(nick),Set(CALLERID(name)=@${tg_nick})
+ same => n,Goto(prepare)
+ same => n(named),Set(CALLERID(name)=${tg_name})
+ same => n(prepare),Set(tries=0)
+ same => n(check),GotoIf($["${PJSIP_DIAL_CONTACTS(${EXTEN})}" != ""]?ring)
+ same => n,Wait(1)
+ same => n,Set(tries=$[${tries}+1])
+ same => n,GotoIf($[${tries}<10]?check)
+ same => n,Hangup(20)
+ same => n(ring),Dial(PJSIP/${EXTEN},30)
+ same => n,Hangup()
+```
 
 ## Optional Telegram admin bot (local Asterisk lab)
 

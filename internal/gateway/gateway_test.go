@@ -13,6 +13,29 @@ import (
 	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 )
 
+func TestPersonalSession(t *testing.T) {
+	shared, personal := &fakeTelegram{}, &fakeTelegram{}
+	g := &Gateway{tg: shared}
+	g.BindSubscriber("102", personal)
+	if g.clientFor("101") != shared || g.clientFor("102") != personal {
+		t.Fatal("wrong outbound client")
+	}
+	g.cfg.Telegram.InboundRoutes = map[string]string{"42": "101"}
+	for _, tc := range [][2]string{{"", "101"}, {"102", "102"}} {
+		dest, err := g.routeFor(t.Context(), g.clientFor(tc[0]), tc[0], core.Caller{ID: 42})
+		if err != nil || dest != tc[1] {
+			t.Fatal(dest, err)
+		}
+	}
+	if dest, _ := g.routeFor(t.Context(), personal, "102", core.Caller{ID: 43}); dest != "" {
+		t.Fatal("bypassed whitelist")
+	}
+	g.cfg.Telegram.InboundRoutes["42"] = "102"
+	if dest, _ := g.route(t.Context(), core.Caller{ID: 42}); dest != "" {
+		t.Fatal("shared call reached private subscriber")
+	}
+}
+
 func TestAccountDial(t *testing.T) {
 	g := &Gateway{}
 	dir := t.TempDir()

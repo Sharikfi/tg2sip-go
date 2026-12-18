@@ -7,9 +7,11 @@ import (
 )
 
 type Ring struct {
-	mu         sync.Mutex
-	buf        []byte
-	head, size int
+	mu                 sync.Mutex
+	buf                []byte
+	head, size         int
+	primed             bool
+	underruns, dropped int
 }
 
 func NewRing(capacity int) *Ring { return &Ring{buf: make([]byte, capacity)} }
@@ -17,6 +19,7 @@ func (r *Ring) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := len(p)
+	r.dropped += max(0, r.size+n-len(r.buf))
 	if len(p) >= len(r.buf) {
 		p = p[len(p)-len(r.buf):]
 		r.head = 0
@@ -32,9 +35,33 @@ func (r *Ring) Write(p []byte) (int, error) {
 	r.size += len(p)
 	return n, nil
 }
+func (r *Ring) Stats() (int, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.underruns, r.dropped
+}
+
+func (r *Ring) ReadFrame(p []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.primed && r.size < len(p) {
+		r.underruns++
+		r.primed = false
+	}
+	if !r.primed && r.size < min(len(r.buf), 4*len(p)) {
+		clear(p)
+		return
+	}
+	r.primed = true
+	r.read(p)
+}
+
 func (r *Ring) Read(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.read(p)
+}
+func (r *Ring) read(p []byte) (int, error) {
 	n := min(len(p), r.size)
 	k := copy(p[:n], r.buf[r.head:])
 	copy(p[k:n], r.buf[:n-k])

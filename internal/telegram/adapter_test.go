@@ -285,6 +285,29 @@ func TestDiscardedCallDoesNotDiscardAgain(t *testing.T) {
 		t.Fatalf("cleanup: %v", err)
 	}
 }
+func TestRecallRestart(t *testing.T) {
+	path := t.TempDir() + "/test.json"
+	a := testAdapter(nil)
+	a.opts.SessionPath = path
+	a.rememberUser(&tg.User{ID: 12345, AccessHash: 99})
+	if err := a.SaveCaller("101", 12345); err != nil {
+		t.Fatal(err)
+	}
+	b := testAdapter(nil)
+	b.opts.SessionPath = path
+	if v, err := b.Recall("102"); err != nil || v != "" {
+		t.Fatal("unexpected recall", err)
+	}
+	v, err := b.Recall("101")
+	if err != nil || v != "12345" {
+		t.Fatal("lost recall", err)
+	}
+	r, err := b.resolve(t.Context(), v, false)
+	if err != nil || r.peer.AccessHash != 99 {
+		t.Fatal("lost peer", err)
+	}
+}
+
 func TestBoundedSignaling(t *testing.T) {
 	c := newCall(nil, 1, 1, 1)
 	for i := 0; i < 65; i++ {

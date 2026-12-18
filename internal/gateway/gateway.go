@@ -26,6 +26,8 @@ type call struct {
 	cancel               context.CancelFunc
 	done                 chan struct{}
 	sip                  core.SIPCall
+	client               core.Telegram
+	owner                string
 	tg                   core.TGCall
 	media                core.Media
 	workers              sync.WaitGroup
@@ -38,6 +40,7 @@ type Gateway struct {
 	log        *slog.Logger
 	mu         sync.Mutex
 	active     *call
+	personal   map[string]core.Telegram
 	lastCaller map[string]string
 	ctx        context.Context
 	stopping   bool
@@ -49,6 +52,20 @@ type Gateway struct {
 func New(cfg config.Config, sip core.SIP, tg core.Telegram, media core.MediaFactory, log *slog.Logger) *Gateway {
 	return &Gateway{cfg: cfg, sip: sip, tg: tg, media: media, log: log, stopping: true}
 }
+func (g *Gateway) BindSubscriber(account string, client core.Telegram) {
+	if g.personal == nil {
+		g.personal = make(map[string]core.Telegram)
+	}
+	g.personal[account] = client
+}
+
+func (g *Gateway) clientFor(account string) core.Telegram {
+	if client, ok := g.personal[account]; ok {
+		return client
+	}
+	return g.tg
+}
+
 func (g *Gateway) SetPublisher(f func(core.Event)) { g.mu.Lock(); g.publish = f; g.mu.Unlock() }
 func (g *Gateway) Status() core.Snapshot           { g.mu.Lock(); defer g.mu.Unlock(); return g.snapshotLocked() }
 func (g *Gateway) snapshotLocked() core.Snapshot {
@@ -79,11 +96,14 @@ func (g *Gateway) Run(ctx context.Context) error {
 	g.ctx = ctx
 	g.stopping = false
 	g.mu.Unlock()
-	errs := make(chan error, 2)
+	remaining := 2 + len(g.personal)
+	errs := make(chan error, remaining)
 	go func() { errs <- g.sip.Run(ctx, g.incomingSIP) }()
 	go func() { errs <- g.tg.Run(ctx, g.incomingTG) }()
+	for account, client := range g.personal {
+		go func() { errs <- client.Run(ctx, func(in core.Incoming) { g.acceptIncoming(account, client, in) }) }()
+	}
 	var result error
-	remaining := 2
 	select {
 	case result = <-errs:
 		remaining--
@@ -224,22 +244,27 @@ func (g *Gateway) incomingSIP(s core.SIPCall) {
 		_ = s.Close(ctx, 486)
 		return
 	}
+	c.client = g.clientFor(s.Caller())
 	c.sip = s
 	g.watch(c, "sip", s.Done())
 	err = g.outbound(c)
 	g.finish(c, err)
 }
 func (g *Gateway) incomingTG(in core.Incoming) {
+	g.acceptIncoming("", g.tg, in)
+}
+func (g *Gateway) acceptIncoming(owner string, client core.Telegram, in core.Incoming) {
 	c, err := g.reserve("telegram_to_sip")
 	if err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		g.log.Info("Telegram rejected locally", "busy", errors.Is(err, core.ErrBusy))
-		if e := g.tg.Reject(ctx, in, errors.Is(err, core.ErrBusy)); e != nil {
+		if e := client.Reject(ctx, in, errors.Is(err, core.ErrBusy)); e != nil {
 			g.log.Warn("Telegram reject failed", "error", e)
 		}
 		return
 	}
+	c.client, c.owner = client, owner
 	go func() { err := g.inbound(c, in); g.finish(c, err) }()
 }
 func (g *Gateway) newMedia(c *call) error {
@@ -258,10 +283,21 @@ func (g *Gateway) newMedia(c *call) error {
 	g.watch(c, "media", m.Done())
 	return nil
 }
+
+type recallStore interface {
+	SaveCaller(string, int64) error
+	Recall(string) (string, error)
+}
+
 func (g *Gateway) rememberCaller(dest string, uid int64) {
 	account, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(dest, "sip:"), "sips:"), "@")
 	if uid <= 0 || account == "" {
 		return
+	}
+	if store, ok := g.clientFor(account).(recallStore); ok {
+		if err := store.SaveCaller(account, uid); err != nil {
+			g.log.Warn("could not persist recall entry")
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -274,8 +310,14 @@ func (g *Gateway) rememberCaller(dest string, uid int64) {
 func (g *Gateway) target(account, dest string) (string, error) {
 	if dest == "8000" {
 		g.mu.Lock()
-		defer g.mu.Unlock()
-		return g.lastCaller[account], nil
+		cached := g.lastCaller[account]
+		g.mu.Unlock()
+		if cached == "" && account != "" {
+			if store, ok := g.clientFor(account).(recallStore); ok {
+				return store.Recall(account)
+			}
+		}
+		return cached, nil
 	}
 	t := g.cfg.Telegram
 	if config.IsShortNumber(dest) && t.SessionDir != "" {
@@ -309,12 +351,12 @@ func (g *Gateway) outbound(c *call) error {
 	if err := g.newMedia(c); err != nil {
 		return err
 	}
-	dh, err := g.tg.DH(ctx)
+	dh, err := c.client.DH(ctx)
 	if err != nil {
 		return err
 	}
 	// The native engine keys sessions by peer ID, so resolve before creating one.
-	uid, cleanup, err := g.tg.PrepareOutgoing(ctx, target)
+	uid, cleanup, err := c.client.PrepareOutgoing(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -329,14 +371,14 @@ func (g *Gateway) outbound(c *call) error {
 	if err != nil {
 		return err
 	}
-	c.tg, err = g.tg.Outgoing(ctx, target, hash, g.cfg.Video.Enabled())
+	c.tg, err = c.client.Outgoing(ctx, target, hash, g.cfg.Video.Enabled())
 	if err != nil {
 		return err
 	}
 	g.watch(c, "telegram", c.tg.Done())
 	g.signaling(c)
 	if g.cfg.Behaviour.CallerIDInTGMessage {
-		if e := g.tg.Notify(ctx, c.tg.UserID(), "[TG2SIP] Incoming call from "+c.sip.Caller()); e != nil {
+		if e := c.client.Notify(ctx, c.tg.UserID(), "[TG2SIP] Incoming call from "+c.sip.Caller()); e != nil {
 			g.log.Debug("caller notification failed", "call", c.id)
 		}
 	}
@@ -368,14 +410,14 @@ func (g *Gateway) inbound(c *call, in core.Incoming) error {
 	var err error
 	log := g.log.With("call", c.id)
 	log.Info("Telegram incoming")
-	c.tg, err = g.tg.Incoming(c.ctx, in)
+	c.tg, err = c.client.Incoming(c.ctx, in)
 	if err != nil {
 		return err
 	}
 	g.watch(c, "telegram", c.tg.Done())
 	ctx, cancel := context.WithTimeout(c.ctx, 45*time.Second)
 	defer cancel()
-	dest, err := g.route(ctx, in.Caller)
+	dest, err := g.routeFor(ctx, c.client, c.owner, in.Caller)
 	if err != nil {
 		return err
 	}
@@ -390,7 +432,7 @@ func (g *Gateway) inbound(c *call, in core.Incoming) error {
 	if err = g.newMedia(c); err != nil {
 		return err
 	}
-	dh, err := g.tg.DH(ctx)
+	dh, err := c.client.DH(ctx)
 	if err != nil {
 		return err
 	}
@@ -506,6 +548,10 @@ func (g *Gateway) bridge(c *call) error {
 		defer c.workers.Done()
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
+		defer func() {
+			gaps, dropped := ring.Stats()
+			g.log.Info("SIP capture stats", "call", c.id, "underruns", gaps, "dropped_ms", dropped/96)
+		}()
 		capture := make([]byte, 960)
 		playback := make([]byte, 960)
 		out := make([]byte, rate/100*2)
@@ -515,7 +561,7 @@ func (g *Gateway) bridge(c *call) error {
 			case <-c.ctx.Done():
 				return
 			case <-ticker.C:
-				_, _ = ring.Read(capture)
+				ring.ReadFrame(capture)
 				if err := c.media.PushAudio(capture); err != nil {
 					select {
 					case audioErrors <- err:
@@ -624,6 +670,23 @@ func Headers(c core.Caller) map[string]string {
 	return h
 }
 func (g *Gateway) route(ctx context.Context, c core.Caller) (string, error) {
+	return g.routeFor(ctx, g.tg, "", c)
+}
+func (g *Gateway) routeFor(ctx context.Context, client core.Telegram, owner string, c core.Caller) (string, error) {
+	dest, err := g.lookupRoute(ctx, client, c)
+	if err != nil || dest == "" {
+		return "", err
+	}
+	if owner != "" {
+		return owner, nil
+	}
+	account, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(dest, "sip:"), "sips:"), "@")
+	if _, bound := g.personal[account]; bound {
+		return "", nil
+	}
+	return dest, nil
+}
+func (g *Gateway) lookupRoute(ctx context.Context, client core.Telegram, c core.Caller) (string, error) {
 	routes := g.cfg.Telegram.InboundRoutes
 	if v := routes[strconv.FormatInt(c.ID, 10)]; v != "" {
 		return v, nil
@@ -637,7 +700,7 @@ func (g *Gateway) route(ctx context.Context, c core.Caller) (string, error) {
 	}
 	for k, v := range routes {
 		if strings.HasPrefix(k, "+") {
-			uid, err := g.tg.Resolve(ctx, k)
+			uid, err := client.Resolve(ctx, k)
 			if err != nil {
 				if ctx.Err() != nil {
 					return "", ctx.Err()

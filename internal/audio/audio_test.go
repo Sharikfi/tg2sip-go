@@ -27,6 +27,30 @@ func TestUpsampleTone(t *testing.T) {
 	}
 }
 
+func TestCaptureJitter(t *testing.T) {
+	r := NewRing(6)
+	frame := []byte{9}
+	_, _ = r.Write([]byte{1, 2})
+	r.ReadFrame(frame)
+	if frame[0] != 0 {
+		t.Fatal("started without reserve")
+	}
+	_, _ = r.Write([]byte{3, 4})
+	for i := 1; i <= 6; i++ {
+		if i == 4 {
+			_, _ = r.Write([]byte{5, 6})
+		}
+		r.ReadFrame(frame)
+		if int(frame[0]) != i {
+			t.Fatal("gap or reorder", i)
+		}
+	}
+	r.ReadFrame(frame)
+	if gaps, drops := r.Stats(); gaps != 1 || drops != 0 || frame[0] != 0 {
+		t.Fatal(gaps, drops)
+	}
+}
+
 func TestRingDropsOldestAndPads(t *testing.T) {
 	r := NewRing(8)
 	if n, err := r.Write([]byte{1, 2, 3, 4, 5, 6}); err != nil || n != 6 {

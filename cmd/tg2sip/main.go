@@ -47,6 +47,10 @@ func run() error {
 	}
 	flags := flag.NewFlagSet("tg2sip "+command, flag.ContinueOnError)
 	path := flags.String("config", env("CONFIG_PATH", "config/config.yaml"), "YAML configuration path")
+	var subscriber string
+	if command == "auth" {
+		flags.StringVar(&subscriber, "subscriber", "", "SIP account in telegram.subscriber_sessions")
+	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -70,6 +74,14 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if command == "auth" {
+		if subscriber != "" {
+			name, ok := cfg.Telegram.SubscriberSessions[subscriber]
+			if !ok {
+				return errors.New("subscriber not configured")
+			}
+			cfg.Telegram.SessionName = name
+			opts.SessionPath = cfg.Telegram.SessionPath()
+		}
 		return authenticate(ctx, opts)
 	}
 	probe, err := native.New(core.MediaOptions{SampleRate: 48000, FrameMS: 10})
@@ -93,6 +105,17 @@ func run() error {
 		return err
 	}
 	gw := gateway.New(cfg, sipclient, tgclient, native.New, logger)
+	for account, name := range cfg.Telegram.SubscriberSessions {
+		personal := cfg.Telegram
+		personal.SessionName = name
+		options := opts
+		options.SessionPath = personal.SessionPath()
+		client, err := tgadapter.New(options)
+		if err != nil {
+			return err
+		}
+		gw.BindSubscriber(account, client)
+	}
 	api, err := control.New(control.Options{Listen: cfg.HTTP.Listen, Token: cfg.HTTP.Token, NATSURL: cfg.NATS.URL, NATSCredentials: cfg.NATS.Credentials, InstanceID: cfg.NATS.InstanceID}, gw, logger)
 	if err != nil {
 		return err
