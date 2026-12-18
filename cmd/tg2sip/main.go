@@ -58,7 +58,7 @@ func run() error {
 		return errors.New("unexpected positional arguments")
 	}
 	if command != "serve" && command != "auth" && command != "check" {
-		return errors.New("usage: tg2sip [serve|auth|check] [-config path] | tg2sip dial [set|list|delete] ...")
+		return errors.New("usage: tg2sip [serve|auth|check] [-config path] | tg2sip dial [set|list|delete] ACCOUNT [NUMBER [TARGET]]")
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -95,6 +95,10 @@ func run() error {
 		logger.Info("configuration and native media validated")
 		return nil
 	}
+	return serve(ctx, cfg, opts, logger)
+}
+
+func serve(ctx context.Context, cfg config.Config, opts tgadapter.Options, logger *slog.Logger) error {
 	tgclient, err := tgadapter.New(opts)
 	if err != nil {
 		return err

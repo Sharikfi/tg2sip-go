@@ -100,7 +100,7 @@ func (b *bot) api(ctx context.Context, method string, payload any) ([]update, er
 	if err != nil {
 		return nil, err
 	}
-	failed := errors.New("Bot API request failed")
+	failed := errors.New("telegram bot API request failed")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+b.token+"/"+method, bytes.NewReader(data))
 	if err != nil {
 		return nil, failed
@@ -110,7 +110,7 @@ func (b *bot) api(ctx context.Context, method string, payload any) ([]update, er
 	if err != nil {
 		return nil, failed
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var envelope struct {
 		OK     bool
 		Result json.RawMessage

@@ -59,16 +59,16 @@ func (r *Ring) ReadFrame(p []byte) {
 func (r *Ring) Read(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.read(p)
+	return r.read(p), nil
 }
-func (r *Ring) read(p []byte) (int, error) {
+func (r *Ring) read(p []byte) int {
 	n := min(len(p), r.size)
 	k := copy(p[:n], r.buf[r.head:])
 	copy(p[k:n], r.buf[:n-k])
 	r.head = (r.head + n) % len(r.buf)
 	r.size -= n
 	clear(p[n:])
-	return n, nil
+	return n
 }
 
 // A causal windowed-sinc filter suppresses aliasing when converting 48 kHz to 8 kHz.

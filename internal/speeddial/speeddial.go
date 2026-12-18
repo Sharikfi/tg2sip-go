@@ -32,7 +32,7 @@ func openBook(dir, account string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if create {
 		if err := root.Mkdir("speeddial", 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
@@ -59,7 +59,7 @@ func Lookup(dir, account, number string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer book.Close()
+	defer func() { _ = book.Close() }()
 	return readEntry(book, account+"-"+number)
 }
 
@@ -146,7 +146,7 @@ func Command(dir string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer book.Close()
+	defer func() { _ = book.Close() }()
 	if op == "list" {
 		return list(book, account, out)
 	}

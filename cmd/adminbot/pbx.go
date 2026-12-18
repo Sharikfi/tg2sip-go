@@ -61,7 +61,7 @@ func (b *bot) create(ctx context.Context, id string) string {
 	if err != nil {
 		return failed
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	name := id + ".conf"
 	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
