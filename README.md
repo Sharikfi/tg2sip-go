@@ -123,9 +123,17 @@ git rev-parse HEAD
 Replace `10.77.0.1` with the VPS private VPN IPv4 address. Run from the project checkout as UID 1000, **without sudo**. The installer fills `.env` from `.env.example` and generates matching SIP credentials for the gateway and Asterisk. Do not copy `.env.example` manually. If `nano` previously opened a blank file, exit without saving and retry this block. Existing nonempty configuration files are never overwritten.
 
 ```bash
-cd /opt/tg2sip-go &&
-bash deploy/init-ubuntu.sh 10.77.0.1 &&
-nano .env &&
+cd /opt/tg2sip-go
+bash deploy/init-ubuntu.sh 10.77.0.1
+```
+
+If the installer reports an error, stop here. Otherwise, edit the generated files one at a time:
+
+```bash
+nano .env
+```
+
+```bash
 nano config/config.yaml
 ```
 
