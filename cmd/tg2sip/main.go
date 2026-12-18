@@ -19,6 +19,7 @@ import (
 	"github.com/Sharikfi/tg2sip-go/internal/gateway"
 	"github.com/Sharikfi/tg2sip-go/internal/native"
 	sipadapter "github.com/Sharikfi/tg2sip-go/internal/sip"
+	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 	tgadapter "github.com/Sharikfi/tg2sip-go/internal/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/joho/godotenv"
@@ -41,6 +42,9 @@ func run() error {
 		command = args[0]
 		args = args[1:]
 	}
+	if command == "dial" {
+		return speeddial.Command(env("SESSION_DIR", "sessions"), args, os.Stdout)
+	}
 	flags := flag.NewFlagSet("tg2sip "+command, flag.ContinueOnError)
 	path := flags.String("config", env("CONFIG_PATH", "config/config.yaml"), "YAML configuration path")
 	if err := flags.Parse(args); err != nil {
@@ -50,7 +54,7 @@ func run() error {
 		return errors.New("unexpected positional arguments")
 	}
 	if command != "serve" && command != "auth" && command != "check" {
-		return errors.New("usage: tg2sip [serve|auth|check] [-config path]")
+		return errors.New("usage: tg2sip [serve|auth|check] [-config path] | tg2sip dial [set|list|delete] ...")
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {

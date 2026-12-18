@@ -10,7 +10,36 @@ import (
 
 	"github.com/Sharikfi/tg2sip-go/internal/config"
 	"github.com/Sharikfi/tg2sip-go/internal/core"
+	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 )
+
+func TestAccountDial(t *testing.T) {
+	g := &Gateway{}
+	dir := t.TempDir()
+	g.cfg.Telegram.SessionDir = dir
+	g.cfg.Telegram.ForwardUserID = 99999
+	g.cfg.Telegram.OutboundRoutes = map[string]string{"701": "@shared"}
+	for _, account := range []string{"101", "102"} {
+		if err := speeddial.Command(dir, []string{"set", account, "701", "@user" + account}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.rememberCaller("sip:101@pbx", 12345)
+	g.rememberCaller("101", 56789)
+	for _, tc := range [][3]string{{"101", "701", "@user101"}, {"102", "701", "@user102"}, {"103", "701", "@shared"}, {"101", "8000", "56789"}, {"102", "8000", ""}} {
+		if got, err := g.target(tc[0], tc[1]); got != tc[2] || err != nil {
+			t.Fatalf("%v: %q %v", tc, got, err)
+		}
+	}
+}
+
+func TestLostRTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := waitAudio(ctx, nil, nil, time.Millisecond); err == nil || err.Error() != "SIP RTP timeout" {
+		t.Fatal(err)
+	}
+}
 
 func TestTargets(t *testing.T) {
 	for _, tc := range []struct{ in, out string }{{"+123456789", "+123456789"}, {"@name", "@name"}, {"123456", "123456"}, {"12", "99"}, {"door", "99"}, {"+abc", "99"}} {

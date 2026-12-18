@@ -1,360 +1,231 @@
-# tg2sip — Telegram ↔ SIP gateway
+# tg2sip-go
 
-Receives inbound SIP calls and bridges them as **native Telegram P2P voice calls** to a configured Telegram user. Runs as a Docker service.
+Bridge one-to-one Telegram calls to a SIP PBX in either direction. The gateway signs in as a **Telegram user**, not a bot, and registers as a **SIP endpoint**. One instance handles one call at a time. Hanging up on either side ends the call.
 
-## How it works
+- **SIP → Telegram:** dial a phone number, username or known user ID through the gateway. The PBX receives `180 Ringing` while Telegram connects, not an early `200 OK`. An unanswered call gets `480`; a second call gets `486`.
+- **Telegram → SIP:** route permitted callers to extensions or SIP URIs. The gateway waits for the SIP destination to answer before accepting the Telegram call. With no inbound routes, all incoming Telegram calls are declined.
+- **Media:** two-way audio and optional one-way video from a camera or file to Telegram. Go handles SIP/RTP (Diago/sipgo), MTProto signaling (gotd), routing and control. NTgCalls handles the Telegram key exchange and encrypted media through cgo. The gateway terminates both media legs; Telegram encryption does not extend to the PBX.
 
-```
-    Caller ──SIP──► [PJSUA2 UA] ──PCM 48k──► [NTgCalls P2P media] ──UDP──► Telegram user
-                                                       ▲
-                                  Pyrogram signaling (DH, request/confirm/discard)
-```
+## Quick start with Docker Compose
 
-The gateway logs in as a Telegram user account (its own phone number — *not* a bot). When a SIP INVITE arrives, the gateway:
-1. Answers the SIP call (PJSUA2), sending `180 Ringing` while it sets up the TG leg
-2. Initiates a Telegram P2P call to the configured user via Pyrogram raw API (`phone.requestCall`)
-3. Lets **NTgCalls** run the Diffie-Hellman exchange — the gateway only shuttles the MTProto messages (`phone.requestCall` → `phoneCallAccepted` → `phone.confirmCall`) and relays the encrypted ICE/handshake blobs both ways (`phone.sendSignalingData` ↔ `updatePhoneCallSignalingData`)
-4. NTgCalls establishes the encrypted WebRTC/UDP media to the user and reaches `CONNECTED`
-5. Answers SIP with `200 OK` and bridges PCM both ways: PJSUA2 ↔ a custom `AudioMediaPort` ↔ NTgCalls external frames (48 kHz mono)
+The [default stack](docker-compose.yml) targets **Linux with host networking**. It includes the gateway and a loopback NATS broker, **not a PBX**. Have a SIP registrar such as Asterisk ready. For a private Docker Desktop lab, see [Local echo test](#local-echo-test).
 
-Either side hanging up tears down both legs.
+### 1. Prepare local files
 
-## Status
+From the repository root, on first setup only:
 
-Working end-to-end: inbound SIP calls bridge to a Telegram P2P call with **two-way audio** and **optional one-way outgoing video** (e.g. a camera's RTSP/MJPEG feed shown as the caller's camera).
-
-| Component | Maturity |
-|---|---|
-| SIP UA (PJSUA2) | ✅ Mature, well-tested library |
-| Telegram MTProto signaling (Pyrogram) | ✅ Mature |
-| NTgCalls P2P media (audio) | ✅ Working |
-| NTgCalls P2P media (outgoing video) | ✅ Working (H264, or VP8 with `NTGCALLS_STRIP_H264=1`; see the CPU note below) |
-| Audio bridge plumbing | ✅ Working; jitter buffer may want tuning for your network |
-
-> **NTgCalls 3.x.** The P2P call code in `src/telegram_media.py` targets the `ntgcalls` 3.x API (`create_p2p_call` + `set_stream_sources(CAPTURE)`, `init_exchange`/`exchange_keys`/`connect_p2p`, the `on_signaling_data`/`send_signaling_data` relay, and the Playback-on-`microphone` quirk). By default the Dockerfile's `ntgcalls-build` stage installs the stock PyPI wheel, and video uses **H264** (openh264). ntgcalls has no runtime codec switch, so for **VP8** set `NTGCALLS_STRIP_H264=1` in `.env` and rebuild: this compiles ntgcalls from source with the openh264 encoder removed. Before 3.0.0, openh264 crashed with SIGILL on pre-AVX2 CPUs (e.g. Ivy Bridge), so the source build was mandatory. 3.0.0 runs fine on those CPUs, and both codecs measured the same CPU on an i3-3220T ([#6](https://github.com/foobar26/tg2sip/issues/6)). If you bump the ntgcalls version, revisit `telegram_media.py` and the patch line — the API and internals change across versions.
-
-### Tested clients
-
-| Telegram client | Negotiated `library_version` | Status |
-|---|---|---|
-| Telegram Android / iOS / Desktop | 9.0.0 (V2 signaling, external relay) | ✅ Two-way audio + outgoing video |
-| Telegram WebK (`web.telegram.org/k/`) | 12.0.0 / 13.0.0 (V3 signaling, SCTP + gzip) | ✅ Two-way audio + outgoing video — requires ntgcalls ≥ 3.0.0 (pinned in the Dockerfile). WebK shows no call button in Firefox; use a Chromium-based browser |
-| Telegram WebA (`web.telegram.org/a/`) | 13.0.0 | ✅ Working (tested in Chrome) — requires ntgcalls ≥ 3.0.0 |
-
-The gateway offers `["8.0.0", "9.0.0", "12.0.0", "13.0.0"]` in `config/config.yaml`; the actually-used version is the highest in the intersection with the peer's offer and is logged per call (`negotiated library_versions=…; ntgcalls will use …`). WebK rejects offers that don't include 12/13 with `[406 CALL_PROTOCOL_COMPAT_LAYER_INVALID]`, so ntgcalls ≥ 3.0.0 (the first release with v12/v13) is required for WebK/WebA compatibility — see [pytgcalls/ntgcalls#46](https://github.com/pytgcalls/ntgcalls/issues/46).
-
-## Prerequisites
-
-1. **A separate Telegram phone number for the gateway.** It cannot share an account with the destination user. Use a spare SIM, a virtual number (e.g. JMP.chat, TextNow, etc.), or any number that can receive a Telegram login SMS.
-2. A SIP account (provider + username + password).
-3. Telegram **API ID + API hash** from <https://my.telegram.org/apps>.
-4. The numeric **Telegram user ID** of the person to forward calls to. Easiest: send any message to `@userinfobot` in Telegram.
-5. Docker + docker-compose.
-
-## Setup
-
-```bash
-cp .env.example .env
-cp config.example.yaml config/config.yaml
-$EDITOR .env config/config.yaml
+```sh
+mkdir -p config sessions
+cp -n .env.example .env
+cp -n config.example.yaml config/config.yaml
+chmod 600 .env
+chmod 700 sessions
 ```
 
-**First-run Telegram login** (interactive — must be done once before running as a daemon):
+The container runs as UID 1000. Make sure it can read the YAML and write the session directory. On Windows, use `New-Item -ItemType Directory -Force config,sessions` and `Copy-Item` for the two examples **only if the destinations do not exist**.
 
-```bash
-docker-compose run --rm gateway python -m src.auth
-```
+### 2. Configure Telegram and SIP
 
-You'll be prompted for the gateway's phone number, the SMS code, and 2FA password if enabled. This produces a `sessions/gateway.session` file. Keep this file secret — it's a fully authenticated Telegram session.
+Sign in at [my.telegram.org](https://my.telegram.org/apps), open **API development tools** and create an application if necessary. Copy **App api_id** and **App api_hash** into `.env`. These are not BotFather credentials.
 
-**Run the service:**
-
-```bash
-docker-compose up -d
-docker-compose logs -f gateway
-```
-
-> Examples use the legacy `docker-compose` binary (v1). If you've installed the Compose v2 plugin (`apt install docker-compose-plugin`), replace each call with `docker compose` (space, no hyphen). `--rm` is supported in both.
-
-## Configuration
-
-`.env` holds secrets:
-
-```
+```dotenv
 TG_API_ID=123456
-TG_API_HASH=abcdef...
-SIP_USERNAME=1001
-SIP_PASSWORD=secret
-SIP_DOMAIN=sip.provider.example
-TG_FORWARD_USER_ID=987654321
-```
+TG_API_HASH=replace_with_your_app_api_hash
+TG_FORWARD_USER_ID=
 
-`config/config.yaml` holds non-secret settings (ports, codecs, log level, ringing behaviour). See `config.example.yaml`.
-
-### Call routing (fixed or dynamic)
-
-By default calls go to `TG_FORWARD_USER_ID`. You can instead route **per call** by the dialed SIP destination (the user part of the To/Request-URI). Point Asterisk at the gateway with the target as the SIP user, e.g.:
-
-```ini
-exten => _X.,1,Dial(PJSIP/+49123456789@tg2sip)   ; calls that phone's Telegram account
-```
-
-The gateway interprets the dialed value as:
-
-| Dialed user part | Routes to |
-|---|---|
-| `+49123456789` (leading `+`) | that **phone number's** Telegram account (looked up; the number is imported as a contact on the gateway account) |
-| `@alice` | Telegram **username** `alice` |
-| `123456789` (plain digits) | Telegram **numeric user id** |
-| anything else / the endpoint name | falls back to `TG_FORWARD_USER_ID` |
-
-Notes: the phone number must be **E.164 with the leading `+`** (plain digits are treated as a user id, not a phone). The destination must be a Telegram user. `TG_FORWARD_USER_ID` is now optional — leave it blank to reject calls that don't name a routable target. Resolved targets are cached for the session. The incoming call's `localUri`/`remoteUri` are logged so you can confirm what your PBX actually sends.
-
-### Calling from Telegram to SIP (inbound)
-
-The gateway also works **the other way**: when a whitelisted Telegram account *calls the gateway's Telegram account*, it dials a SIP extension and bridges the audio. The caller hears Telegram's ringback while the phone rings; once the phone answers, audio bridges both ways.
-
-Configure the routes in `config/config.yaml` under `telegram.inbound_routes` — this map is **also the whitelist**: callers not listed are declined, unless you add a `"*"` catch-all.
-
-```yaml
-telegram:
-  inbound_routes:
-    "123456789":      "100"            # TG user id  → SIP extension 100
-    "+4915112345678": "100"            # TG phone    → SIP extension 100
-    "@somebody":      "200"            # TG username → SIP extension 200
-    "234567890": "sip:door@10.0.0.5"   # full SIP URI also allowed
-    "*":              "300"            # optional: anyone else → extension 300
-```
-
-| Route key | Matches |
-|---|---|
-| `"123456789"` (quoted digits) | the caller's **numeric Telegram user id** (most reliable) |
-| `"+4915112345678"` (E.164) | the caller's **phone number** — resolved to a user id (see note) |
-| `"@somebody"` | the caller's Telegram **username** |
-| `"*"` | **any other caller** (checked last, so specific keys still win). Without it, unlisted callers are declined. Note this lets anyone who can call the gateway's Telegram account ring the extension; narrow it with Telegram Settings → Privacy → Calls if needed |
-
-| Route value | Dials |
-|---|---|
-| `100` (bare) | `sip:100@SIP_DOMAIN` (your PBX routes the extension) |
-| `sip:door@10.0.0.5` | that URI verbatim |
-
-The outgoing INVITE carries the Telegram caller's identity in custom headers (empty ones are left out), e.g. for caller ID or CDRs — see the `[tg2sip-in]` dialplan example under the Asterisk setup:
-
-| Header | Value |
-|---|---|
-| `X-TG-ID` | numeric Telegram user id (always set) |
-| `X-TG-FirstName` / `X-TG-LastName` | the caller's Telegram name |
-| `X-TG-Username` | username without `@` |
-| `X-TG-Phone` | phone number without `+`, only if the caller shares it with the gateway account |
-
-Notes:
-- **Phone-number keys** work, but indirectly: Telegram never reveals a *caller's* number to us (we only get their user id + username). So a `+<phone>` key is resolved to *its* user id (via a contact import, like the SIP→TG direction) and the incoming call's id is matched against that — the number must belong to a Telegram user. Numeric user-id keys are the most direct (no lookup). Tip: check the log line `incoming TG call from user <id>` to learn a caller's id.
-- The gateway handles **one call at a time** in either direction; a second call (either way) gets a busy decline.
-- Audio bridges both ways. If a video source is configured (`VIDEO_SOURCE_URL`/`VIDEO_SOURCE_CMD`, e.g. a doorbell camera) it is also sent **to the Telegram caller** — one-way video, since the SIP phone has no camera. Any video the caller sends is ignored.
-- For this to work, the gateway's Telegram account must **accept calls** from these users (Telegram Settings → Privacy → Calls).
-
-### Video calls (optional)
-
-Set `VIDEO_SOURCE_URL` in `.env` to turn inbound calls into Telegram **video** calls — the configured user sees that stream as the caller's camera, while audio is still bridged from the SIP side. Any ffmpeg-readable input works (MJPEG/HTTP/RTSP/file):
-
-```
-VIDEO_SOURCE_URL=http://camera.local/stream.mjpg
-# if the stream needs HTTP/RTSP basic auth:
-VIDEO_SOURCE_USER=admin
-VIDEO_SOURCE_PASS=secret
-```
-
-Credentials are URL-encoded into the stream URL for ffmpeg (Basic/Digest) and redacted from logs. Encode resolution/fps come from the `video:` block in `config/config.yaml` (defaults 640×480 @ 15 fps). The gateway runs `ffmpeg` itself (a static build with RTSP, baked into the image) to decode the source to raw `yuv420p`, then pushes frames into ntgcalls as **EXTERNAL** camera frames (paced, strictly-increasing timestamps). For RTSP cameras add `VIDEO_INPUT_ARGS=-rtsp_transport tcp`. Leave `VIDEO_SOURCE_URL` blank for audio-only calls.
-
-Notes:
-- **One-way out.** Incoming video *from* the Telegram user is ignored (there's no SIP video leg).
-- **Codec/CPU.** Video is encoded in software, with **H264** by default or **VP8** with `NTGCALLS_STRIP_H264=1` (see Status); both cost about the same CPU. Software encoding is CPU-heavy; on an old CPU keep the resolution/fps modest (e.g. 320×240–640×480) and bump only as far as stays smooth.
-- **Why EXTERNAL, not ntgcalls' SHELL source.** ntgcalls' built-in SHELL video reader deadlocks against the EXTERNAL (SIP) audio in its capture A/V-sync, so both legs must be EXTERNAL and we run ffmpeg ourselves.
-
-## Using with a local Asterisk PBX
-
-Typical deployment on a host that already runs Asterisk:
-
-```
-PSTN/SIP trunk ─► Asterisk (UDP 5060) ─dialplan─► tg2sip (UDP 5062) ─► Telegram
-```
-
-Asterisk owns port 5060 and the external trunk; tg2sip is just an internal endpoint that Asterisk hands selected calls to. Steps:
-
-**1. Set tg2sip's port to something other than 5060** (already done in `config.example.yaml` → `5062`).
-
-**2. Point tg2sip at Asterisk** via `.env`:
-
-```
 SIP_USERNAME=tg2sip
-SIP_PASSWORD=<a long random secret>
+SIP_PASSWORD=replace_with_the_pbx_endpoint_password
 SIP_DOMAIN=127.0.0.1
 SIP_REGISTRAR=127.0.0.1:5060
+SIP_BIND_ADDRESS=127.0.0.1
 ```
 
-**3. Define tg2sip as an endpoint in Asterisk.** For modern `chan_pjsip` (`/etc/asterisk/pjsip.conf`):
+Use the actual credentials from your PBX. `SIP_DOMAIN` supplies the host for bare extension routes; `SIP_REGISTRAR` is the registration server and defaults to the domain. `127.0.0.1` assumes the PBX is in the same network namespace. For a remote PBX, bind to a reachable local interface and restrict inbound SIP/RTP to trusted peers. Do not expose the gateway as a public SIP trunk.
 
-```ini
-[tg2sip]
-type=endpoint
-context=tg2sip-in
-disallow=all
-allow=ulaw,alaw
-auth=tg2sip-auth
-aors=tg2sip
-direct_media=no
+A softphone needs **its own PBX extension and password**, not the gateway's credentials. Configure its server, port and transport to match the PBX. The gateway defaults to UDP `5062`, RTP/RTCP `4000–4100`, and PCMA/PCMU. Its SIP port is not a registrar for softphones.
 
-[tg2sip-auth]
-type=auth
-auth_type=userpass
-username=tg2sip
-password=<same secret as SIP_PASSWORD>
+### 3. Choose who can call
 
-[tg2sip]
-type=aor
-max_contacts=1
-qualify_frequency=60
+Edit `telegram.inbound_routes` in `config/config.yaml`. Replace the empty map, leaving the other Telegram settings intact:
+
+```yaml
+  inbound_routes:
+    "123456789": "600"
+    "@example_user": "101"
+    "+12025550123": "sip:desk@pbx.example.org"
 ```
 
-For legacy `chan_sip` (`/etc/asterisk/sip.conf`):
+Keys are checked in this order: numeric user ID, username, phone number resolved to a user ID, then `"*"`. Prefer a numeric ID for access control. **`"*": "600"` lets every Telegram caller reach extension 600.** Use it only for an intentional catch-all, and never point it at an unrestricted outbound dial plan.
 
-```ini
-[tg2sip]
-type=friend
-secret=<same secret as SIP_PASSWORD>
-host=dynamic
-context=tg2sip-in
-disallow=all
-allow=ulaw,alaw
-qualify=yes
+### 4. Build, check and sign in
+
+```sh
+docker compose build gateway
+docker compose run --rm --no-deps gateway check
+docker compose run --rm --no-deps gateway auth
 ```
 
-**4. Route calls to tg2sip** in `/etc/asterisk/extensions.conf`. Easiest pattern — forward every inbound trunk call to Telegram:
+`check` validates configuration and loads NTgCalls. It does not log in or test SIP registration. Run `auth` in an interactive terminal, without `-T`:
 
-```ini
-[from-trunk]
-exten => _X.,1,NoOp(Inbound call from ${CALLERID(num)} → Telegram)
- same => n,Dial(PJSIP/tg2sip,30)
- same => n,Hangup()
-```
+1. Enter the gateway account's phone number with the country code and `+`.
+2. Enter the Telegram **two-step verification password**, or press Enter if disabled. Password input is hidden.
+3. Enter the one-time login code when prompted. The code may be visible in the terminal. Never share the terminal transcript, code or password.
 
-Or only forward a specific DID:
+A successful login can return to the prompt without a success message. Check the exit status (`$LASTEXITCODE` in PowerShell, `$?` in a POSIX shell). The default session is `sessions/gateway.gotd.json`. Treat it like a password. Keep it out of Git, issue reports and container images. Do not share the same session between running instances.
 
-```ini
-exten => 12345,1,Dial(PJSIP/tg2sip,30)
-```
+The MTProto device model is `tg2sip` for both `auth` and `serve`. Telegram may show the registered application name separately. Rebuild and recreate the container after a code change; keep the session file. Do not sign in again just to change the device label.
 
-Calls *from* Telegram (see [Calling from Telegram to SIP](#calling-from-telegram-to-sip-inbound)) arrive in the endpoint's `context=tg2sip-in`. tg2sip puts the Telegram caller's identity into `X-TG-*` headers, which the dialplan can turn into caller ID:
+### 5. Start and verify
 
-```ini
-[tg2sip-in]
-exten => _X.,1,Set(TG_PHONE=${PJSIP_HEADER(read,X-TG-Phone)})
- same => n,Set(CALLERID(name)=${PJSIP_HEADER(read,X-TG-FirstName)} ${PJSIP_HEADER(read,X-TG-LastName)})
- same => n,ExecIf($["${TG_PHONE}" != ""]?Set(CALLERID(num)=+${TG_PHONE}):Set(CALLERID(num)=TG${PJSIP_HEADER(read,X-TG-ID)}))
- same => n,Dial(PJSIP/${EXTEN},30)
- same => n,Hangup()
-```
-
-On FreePBX 17 put this in `/etc/asterisk/extensions_custom.conf` and end with `Goto(from-internal,${EXTEN},1)` instead of `Dial`. `PJSIP_HEADER` needs `chan_pjsip`; with legacy `chan_sip` use `SIP_HEADER(X-TG-Phone)` etc.
-
-**5. Reload Asterisk:**
-
-```bash
-sudo asterisk -rx 'pjsip reload'      # or: sip reload
-sudo asterisk -rx 'dialplan reload'
-```
-
-**6. Start tg2sip and verify registration:**
-
-```bash
+```sh
 docker compose up -d
-docker compose logs -f gateway   # look for "sip registration status=200"
-sudo asterisk -rx 'pjsip show endpoint tg2sip'   # should show registered AOR
+docker compose ps
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-If registration fails, check:
-- `sudo asterisk -rx 'pjsip set logger on'` to watch the SIP exchange
-- The secret in `.env` matches the one in `pjsip.conf`
-- The container is on host networking (already the default in `docker-compose.yml`)
+`/healthz` checks the HTTP service. `/readyz` returns `200` when Telegram is authorized and SIP is registered, otherwise `503`. On Asterisk, `asterisk -rx 'pjsip show contacts'` should show a contact for the gateway. Stop with `docker compose down`; the bind-mounted session persists.
 
-## Running as a systemd service
+## Local echo test
 
-A unit file is provided at `deploy/tg2sip.service` (runs `docker compose up -d` / `down`; runs as root since the gateway needs Docker). Install it:
+Use a **second Telegram account** to call the gateway. No softphone is needed for this test. On the PBX, create a dedicated context for the gateway and add this extension to `extensions.conf`:
 
-```bash
-sudo install -m 644 deploy/tg2sip.service /etc/systemd/system/tg2sip.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now tg2sip        # start now + auto-start on boot
+```ini
+[local]
+exten => 600,1,Answer()
+ same => n,Playback(beep)
+ same => n,Echo()
+ same => n,Hangup()
 ```
 
-Control it:
+Set the gateway's PJSIP endpoint to `context=local`, `direct_media=no`, allow `alaw,ulaw`, and configure password authentication and an AOR with `max_contacts=1`. Reload the PBX configuration and verify `dialplan show 600@local`. Map the second account to `600` in the gateway routes. Call the gateway, listen for the beep, then speak. Hearing your voice back tests both media directions. Hang up and call again to check that the slot is released.
 
-```bash
-sudo systemctl start tg2sip
-sudo systemctl stop tg2sip                # docker compose down
-sudo systemctl restart tg2sip             # recreate from the current image
-sudo systemctl status tg2sip
-sudo systemctl disable --now tg2sip       # stop + remove from boot
+**Private Docker Desktop lab:** if you already have a local `.local/compose.yaml` with `pbx`, `nats` and `gateway`, use that file instead of the default stack for every command. It is intentionally not distributed with the repository. The example below assumes a shared Docker network, an internal PBX at `pbx:5060` and gateway HTTP published only on `127.0.0.1:18080`.
+
+```powershell
+docker compose -f .local/compose.yaml up -d --wait pbx nats
+docker compose -f .local/compose.yaml exec -T pbx asterisk -rx 'core waitfullybooted'
+docker compose -f .local/compose.yaml exec -T pbx asterisk -rx 'dialplan show 600@local'
+docker compose -f .local/compose.yaml build gateway
+docker compose -f .local/compose.yaml run --rm --no-deps gateway check
+# First login only; skip if already authorized.
+docker compose -f .local/compose.yaml run --rm --no-deps gateway auth
+docker compose -f .local/compose.yaml up -d gateway
+curl.exe -fsS http://127.0.0.1:18080/readyz
+docker compose -f .local/compose.yaml exec -T pbx asterisk -rx 'pjsip show contacts'
 ```
 
-The service starts the **already-built** image (it never rebuilds). After a code/Dockerfile change: `sudo docker compose build` then `sudo systemctl restart tg2sip`.
+Do not run both stacks against the same session. A PBX with no published SIP/RTP ports is reachable only from its Docker network. A `tini` warning about PID 1 can occur when Compose adds `init: true` to an image that already starts `tini`; remove the extra Compose init setting.
 
-## Logging to /var/log with rotation
+## Dialing and caller identity
 
-By default logs go to stdout (`docker compose logs`). To also write them to `/var/log` with rotation, the compose file mounts `/var/log/tg2sip` into the container and sets `LOG_FILE=/var/log/tg2sip/gateway.log`; the app writes JSON there via a `WatchedFileHandler` (reopens the file after rotation). One-time host setup:
+For SIP → Telegram, configure the PBX to send the dialed target in the SIP **To URI user**, not just the Request-URI. Restrict this route to authorized extensions.
 
-```bash
-# 1. create the log dir owned by the container's user (uid 1000 = "gw")
-#    (skip if you use the systemd service — it does this via ExecStartPre)
-sudo mkdir -p /var/log/tg2sip && sudo chown 1000:1000 /var/log/tg2sip
-# 2. install the logrotate config (daily, 14 kept, compressed, max 50M)
-sudo install -m 644 deploy/logrotate-tg2sip /etc/logrotate.d/tg2sip
-# 3. rebuild + restart so the app picks up file logging
-sudo docker compose up -d --build         # or: build, then systemctl restart tg2sip
+For speed dial, add this map under the existing `telegram:` key in `config/config.yaml` and restart the gateway:
+
+```yaml
+  outbound_routes:
+    "701": "123456789"
+    "702": "@example_user"
+    "703": "+12025550123"
 ```
 
-Then tail it with `tail -f /var/log/tg2sip/gateway.log`. Test rotation with `sudo logrotate -f /etc/logrotate.d/tg2sip`. If `/var/log/tg2sip` isn't writable by uid 1000, the app logs a warning to stderr and falls back to stdout-only (it won't crash).
+When the map is present (even `{}`), unmapped 1–4 digit numbers are rejected instead of using `TG_FORWARD_USER_ID`. Longer IDs and direct usernames or phones still work, so restrict the PBX dial plan. For Asterisk, put this rule only in the authenticated desk phone's context, not the gateway's:
 
-## Operational notes
+```ini
+[atcom]
+exten => _7XX,1,Goto(tg-out,${EXTEN},1)
+exten => 8000,1,Goto(tg-out,8000,1)
 
-- **NAT / firewalls.** Telegram voice uses UDP; if running behind NAT, the relay (`phoneConnection`) typically traverses it, but you may need to publish UDP ports in `docker-compose.yml` for direct P2P. SIP equally needs RTP UDP reachability — use a STUN server or your provider's recommended ports.
-- **Codec.** SIP leg defaults to PCMA/PCMU (8 kHz). Telegram leg uses Opus 48 kHz. The bridge resamples; expect ~20–40 ms added latency.
-- **Concurrency.** The current implementation handles **one call at a time** by design (matches the typical "phone" use case). A second SIP INVITE while a call is active will be rejected with `486 Busy Here`.
-- **Auto-reconnect.** The SIP registration is kept alive by PJSUA2; the Telegram session reconnects via Pyrogram. The Docker container's `restart: unless-stopped` handles process-level crashes.
-- **Logs.** JSON to stdout (captured by Docker) and, when `LOG_FILE` is set, to a file — see [Logging to /var/log with rotation](#logging-to-varlog-with-rotation). Set `LOG_LEVEL=DEBUG` in `.env` to see PJSUA2 + Pyrogram (and ntgcalls/WebRTC) internals.
-
-## Project layout
-
-```
-tg2sip/
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-├── config.example.yaml
-├── .env.example
-└── src/
-    ├── __main__.py          # entry point
-    ├── gateway.py           # orchestrator (SIP <-> TG state machine)
-    ├── config.py            # config loader
-    ├── sip_agent.py         # PJSUA2 wrapper
-    ├── telegram_signaling.py# Pyrogram raw API for call setup
-    ├── telegram_media.py    # NTgCalls media layer (P2P setup + external-frame audio)
-    ├── audio_bridge.py      # thread-safe PCM jitter buffer (TG→SIP)
-    ├── auth.py              # one-shot interactive login
-    └── log.py
+[tg-out]
+exten => _X.,1,Set(CALLERID(num)=${CHANNEL(endpoint)})
+ same => n,Dial(PJSIP/${EXTEN}@tg2sip,65)
+ same => n,Hangup()
 ```
 
-## Troubleshooting
+Use numeric endpoint names and have the PBX set the SIP From user from the authenticated endpoint. Do not allow untrusted SIP traffic directly to the gateway. Per-account entries override shared YAML entries immediately and persist under `SESSION_DIR/speeddial`. Deleting an override restores the shared entry if present.
 
-- **`pjsua2` import fails in container** — the Dockerfile builds PJSIP from source with `--enable-shared --with-python`. If you change the base image or Python version, you must rebuild PJSIP for that Python. See the Dockerfile.
-- **Telegram login loops or `AUTH_KEY_UNREGISTERED`** — delete `sessions/gateway.session` and re-run `auth.py`.
-- **No audio one direction** — run with `LOG_LEVEL=DEBUG` and watch the one-shot bridge counters: `bridge: first SIP→port frame received` / `first frame sent to ntgcalls` (caller→TG) and `first frame received from ntgcalls` / `first port→SIP frame requested` (TG→caller). Whichever line is missing tells you which leg isn't flowing.
-- **Call connects then drops after ~10–30 s (`ntgcalls connection state=TIMEOUT`/`FAILED`)** — the WebRTC media path never established. It's ICE-over-signaling, so check the signaling relay is intact: with `DEBUG` you should see both `signaling: first outgoing blob → Telegram` and `recv updatePhoneCallSignalingData`. Missing the incoming one means the peer's ICE setup isn't reaching ntgcalls.
-- **No incoming (TG→SIP) audio despite a stable `CONNECTED`** — incoming P2P audio is delivered to the Playback **Microphone** device, so the playback `MediaDescription` must set `microphone=` (not `speaker=`). See `TelegramMedia._playback_media`.
-- **`PJMEDIA_EAUD_NODEFDEV` / no audio toward the caller** — the headless container has no sound card; the conference bridge needs `audDevManager().setNullDev()` (done in `SipAgent.start`) to provide a master clock so the custom audio port is polled.
+### Per-account speed dial
 
-## License
+Syntax: `tg2sip dial set ACCOUNT NUMBER TARGET`. For example, in the local Docker lab:
 
-This repository's own source code is licensed under the **[Apache License 2.0](LICENSE)**.
+```sh
+docker exec tg2sip-local-gateway-1 tg2sip dial set 101 701 123456789
+```
 
-It builds on third-party components under their own licenses — notably **PJSIP** (GPLv2-or-commercial), **ntgcalls** (GPLv3), **Pyrogram**/**TgCrypto** (LGPLv3), **WebRTC** (BSD), and **FFmpeg** (GPL, run as a separate process). None are bundled here; the Dockerfile pulls them at build time. The Apache 2.0 license covers this repo's source only — a **built** image combines those components and is therefore subject to their (copyleft) terms. See [NOTICE](NOTICE). Not legal advice.
+| Argument | Example | Meaning |
+| --- | --- | --- |
+| `ACCOUNT` | `101` | The SIP account registered on the desk phone. This selects whose directory to edit. |
+| `NUMBER` | `701` | The shortcut you dial on that phone. The example PBX routes `700`–`799` to the gateway. |
+| `TARGET` | `123456789` | Replace this example with the recipient's known Telegram user ID, `@username` or `+phone`. |
+
+`set` saves or replaces the entry without placing a call. Dial **701** from **101** to call the saved Telegram contact. Account **102** can assign **701** to a different person.
+
+```sh
+docker compose exec gateway tg2sip dial set 101 701 @example_user
+docker compose exec gateway tg2sip dial list 101
+docker compose exec gateway tg2sip dial delete 101 701
+```
+
+Dial `8000` to call the last Telegram user routed to this extension, including missed calls. This history resets on gateway restart. No history means no call. Optional `sip.rtp_timeout_seconds` ends a bridged call after a gap in incoming audio packets (default `0`, disabled). Leave it disabled if your equipment suppresses silence or stops RTP on hold.
+
+Reload the dial plan. Dial `701` to reach the first contact. For the reverse direction, route the allowed Telegram ID to `101` in `inbound_routes` and define `exten => 101,1,Dial(PJSIP/101,35)` in the gateway's PBX context.
+
+| Dialed user | Telegram target |
+| --- | --- |
+| `+12025550123` | Phone number, 5–15 digits after `+` |
+| `@example_user` | Username |
+| `123456789` | Known numeric user ID, at least 5 digits |
+| Other values | `TG_FORWARD_USER_ID`, or reject if unset |
+
+A numeric ID alone may not provide the access hash needed to call a stranger. Try a username or phone number instead. The gateway checks existing contacts, tries a read-only phone lookup and, if needed, imports a temporary contact. It retains that contact through call setup and attempts cleanup after failure or hangup. An invalid peer triggers at most one retry. Existing contacts are not deleted based on their name. Telegram privacy settings still apply.
+
+For Telegram → SIP, the INVITE includes `X-TG-ID` and, when available, `X-TG-FirstName`, `X-TG-LastName`, `X-TG-Username` (without `@`) and `X-TG-Phone` (without `+`). Treat these as personal data. Only trust headers received from your gateway. Set `behaviour.caller_id_in_tg_message: false` to disable the optional SIP caller notification sent to Telegram.
+
+## Optional Telegram admin bot (local Asterisk lab)
+
+Run `go run ./cmd/adminbot` on the Docker host from the repository root, not in the gateway. It uses a separate BotFather bot with long polling (no webhook). Create `.local/bot.env` with `BOT_TOKEN`, `BOT_ADMIN_ID` (the administrator's numeric Telegram user ID) and `SIP_HOST` (the PBX IPv4 address reachable by phones). Keep the file private. Only the configured administrator's private chat is accepted.
+
+The bot expects the `tg2sip-local-pbx-1` container, the `atcom` context above, and `.local/pbx/managed` mounted read-only at `/etc/asterisk/managed`. Add `#tryinclude managed/*.conf` to `pjsip.conf`. Route `666` like `7XX` if needed. The Docker host must be able to run `docker exec` and write the managed directory and `sessions/speeddial`.
+
+- `/new 102` provisions an unused account (102–199), reloads PJSIP and returns the registration settings. Delete the message after setup: Telegram bot chats are not end-to-end encrypted. The password remains in the private Asterisk configuration.
+- `/set 102 701 @example_user`, `/list 102`, `/delete 102 701` manage shortcuts for the existing phone `101` or a newly provisioned account. Use `666` or `700`–`799`.
+
+Provisioning does not open firewall ports or change inbound Telegram routing. Allow only trusted phone addresses and configure incoming routes separately.
+
+## Control and events
+
+The Fiber HTTP service listens on `127.0.0.1:8080` by default. Set a random `HTTP_TOKEN` to enable authenticated control. Without it, only the probes are usable. Use TLS through a trusted proxy if traffic leaves the host.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/healthz` | Liveness |
+| GET | `/readyz` | Telegram and SIP readiness |
+| GET | `/v1/status` | Current state and active call ID; bearer token required |
+| POST | `/v1/calls/{id}/hangup` | End exactly this call; bearer token required, empty body |
+
+NATS carries **binary Protobuf**, never audio or video. See [control.proto](api/tg2sip/v1/control.proto). Subjects use `INSTANCE_ID` (default `gateway`):
+
+- `tg2sip.v1.<instance>.commands.status` and `.commands.hangup`: request/reply with `CommandRequest` and `CommandResponse`. Set `request_id` and a future `deadline`; hangup also requires `call_id`.
+- `tg2sip.v1.<instance>.events.call`: best-effort `CallEvent` notifications. Query status after reconnecting; events are not replayed.
+
+The default Compose stack starts a local broker. A standalone process can omit `NATS_URL` to disable NATS. A configured broker must be reachable at startup. Use broker authentication, subject permissions and `NATS_CREDENTIALS` for shared deployments; the HTTP token does not protect NATS.
+
+## Optional video
+
+Set `VIDEO_SOURCE_URL` to an FFmpeg-readable source. Optional credentials go in `VIDEO_SOURCE_USER` and `VIDEO_SOURCE_PASS`. Use `VIDEO_INPUT_ARGS` for input options such as `-f mjpeg`. Configure even dimensions and FPS under `video` in YAML (default 640×480 at 15 fps).
+
+Alternatively, `VIDEO_SOURCE_CMD` runs a **trusted administrator shell command** that must write raw YUV420p frames to stdout. Never populate it from caller input. Do not set both sources. Leave both empty for audio-only calls. Restrict inbound routes before enabling a camera.
+
+## Development
+
+Use Go 1.27.5 or newer. The default build supports tests and `auth`; **`serve` and `check` require the native build**. Install the NTgCalls 3.0.7 shared library for your architecture, make it available to the linker and runtime, and use a cgo-compatible compiler. The [Dockerfile](Dockerfile) downloads and verifies Linux amd64/arm64 artifacts. For VS Code, open [native.code-workspace](native.code-workspace) with GCC on `PATH`.
+
+```sh
+make test       # race detector; install nats-server for the broker integration test
+make vet
+make security   # gosec and govulncheck, default and native build tags
+make native     # bin/tg2sip
+make proto      # regenerate Go bindings; requires protoc
+```
+
+See [.env.example](.env.example) and [config.example.yaml](config.example.yaml) for configuration, and [LICENSE](LICENSE) and [NOTICE](NOTICE) for source and third-party licensing. Based on [foobar26/tg2sip](https://github.com/foobar26/tg2sip).

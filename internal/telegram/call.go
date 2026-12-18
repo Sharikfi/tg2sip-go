@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sharikfi/tg2sip-go/internal/core"
@@ -13,17 +14,18 @@ import (
 )
 
 type call struct {
-	a           *Adapter
-	peer        tg.InputPhoneCall
-	uid         int64
-	contact     resolution
-	accepted    chan []byte
-	established chan *tg.PhoneCall
-	signaling   chan []byte
-	done        chan struct{}
-	finishOnce  sync.Once
-	closeOnce   sync.Once
-	closeErr    error
+	a             *Adapter
+	peer          tg.InputPhoneCall
+	uid           int64
+	contact       resolution
+	accepted      chan []byte
+	established   chan *tg.PhoneCall
+	signaling     chan []byte
+	done          chan struct{}
+	discardReason atomic.Pointer[string]
+	finishOnce    sync.Once
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 func newCall(a *Adapter, id, hash, uid int64) *call {
@@ -62,8 +64,16 @@ func (c *call) update(p tg.PhoneCallClass) {
 		default:
 		}
 	case *tg.PhoneCallDiscarded:
+		reason := fmt.Sprintf("%T", v.Reason)
+		c.discardReason.Store(&reason)
 		c.finish()
 	}
+}
+func (c *call) DiscardReason() string {
+	if reason := c.discardReason.Load(); reason != nil {
+		return *reason
+	}
+	return ""
 }
 func (c *call) Accepted(ctx context.Context) ([]byte, error) {
 	select {
@@ -123,7 +133,10 @@ func (c *call) Close(ctx context.Context, busy bool) error {
 		if busy {
 			reason = &tg.PhoneCallDiscardReasonBusy{}
 		}
-		_, err := c.a.api.PhoneDiscardCall(ctx, &tg.PhoneDiscardCallRequest{Peer: c.peer, Reason: reason})
+		var err error
+		if c.DiscardReason() == "" {
+			_, err = c.a.api.PhoneDiscardCall(ctx, &tg.PhoneDiscardCallRequest{Peer: c.peer, Reason: reason})
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		c.closeErr = errors.Join(err, c.a.cleanup(cleanupCtx, c.contact))

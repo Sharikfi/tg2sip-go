@@ -73,7 +73,11 @@ func New(opts Options) (*Adapter, error) {
 	dispatcher := tg.NewUpdateDispatcher()
 	dispatcher.OnPhoneCall(a.onPhoneCall)
 	dispatcher.OnPhoneCallSignalingData(a.onSignaling)
-	a.client = gotd.NewClient(opts.APIID, opts.APIHash, gotd.Options{SessionStorage: &fileSession{path: opts.SessionPath}, UpdateHandler: dispatcher})
+	a.client = gotd.NewClient(opts.APIID, opts.APIHash, gotd.Options{
+		Device:         gotd.DeviceConfig{DeviceModel: "tg2sip"},
+		SessionStorage: &fileSession{path: opts.SessionPath},
+		UpdateHandler:  dispatcher,
+	})
 	a.api = a.client.API()
 	return a, nil
 }
@@ -249,6 +253,7 @@ func (a *Adapter) Incoming(ctx context.Context, in core.Incoming) (core.TGCall, 
 	}
 	select {
 	case <-c.done:
+		_ = c.Close(ctx, false)
 		return nil, errors.New("telegram caller cancelled")
 	default:
 		return c, nil

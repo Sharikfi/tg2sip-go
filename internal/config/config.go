@@ -6,9 +6,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,6 +26,7 @@ type Config struct {
 }
 type SIP struct {
 	Username, Password, Domain, Registrar, BindAddress string         `yaml:"-"`
+	RTPTimeoutSeconds                                  int            `yaml:"rtp_timeout_seconds"`
 	Transport                                          string         `yaml:"transport"`
 	LocalPort                                          int            `yaml:"local_port"`
 	RTPPortRange                                       []int          `yaml:"rtp_port_range"`
@@ -36,6 +39,7 @@ type Telegram struct {
 	SessionName         string            `yaml:"session_name"`
 	CallProtocol        Protocol          `yaml:"call_protocol"`
 	InboundRoutes       map[string]string `yaml:"inbound_routes"`
+	OutboundRoutes      map[string]string `yaml:"outbound_routes"`
 }
 type Protocol struct {
 	MinLayer        int      `yaml:"min_layer"`
@@ -153,6 +157,9 @@ func (c Config) Validate() error {
 	if c.SIP.Transport != "udp" && c.SIP.Transport != "tcp" {
 		return errors.New("sip.transport must be udp or tcp")
 	}
+	if c.SIP.RTPTimeoutSeconds < 0 || c.SIP.RTPTimeoutSeconds > 3600 {
+		return errors.New("invalid sip.rtp_timeout_seconds")
+	}
 	if net.ParseIP(c.SIP.BindAddress) == nil {
 		return errors.New("SIP_BIND_ADDRESS must be an IP address")
 	}
@@ -188,6 +195,11 @@ func (c Config) Validate() error {
 	if c.Video.SourceURL != "" && c.Video.SourceCMD != "" {
 		return errors.New("configure only one video source")
 	}
+	for ext, target := range c.Telegram.OutboundRoutes {
+		if !shortNumber.MatchString(ext) || ext == "8000" || !speeddial.ValidateTarget(target) {
+			return errors.New("invalid telegram.outbound_routes extension or target")
+		}
+	}
 	for k, v := range c.Telegram.InboundRoutes {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n\x00") {
 			return errors.New("invalid inbound route")
@@ -195,6 +207,18 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
+
+var shortNumber = regexp.MustCompile(`^[0-9]{1,4}$`)
+
+func IsShortNumber(number string) bool { return shortNumber.MatchString(number) }
+
+func (t Telegram) SpeedDial(dest string) (string, bool) {
+	if t.OutboundRoutes == nil || !shortNumber.MatchString(dest) {
+		return "", false
+	}
+	return t.OutboundRoutes[dest], true
+}
+
 func (t Telegram) SessionPath() string {
 	return filepath.Join(t.SessionDir, t.SessionName+".gotd.json")
 }

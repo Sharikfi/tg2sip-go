@@ -28,6 +28,10 @@ telegram:
   # a full sip: URI. A configured VIDEO_SOURCE_URL (e.g. a doorbell camera) is
   # also shown one-way to the caller.
   inbound_routes: {}
+  # Optional speed dial: uncomment the map and replace the sample targets.
+  # outbound_routes:
+  #   "701": "123456789"
+  #   "702": "@example_user"
   #  "123456789":      "12"      # TG user id  → SIP extension 12
   #  "+4915112345678": "12"      # TG phone    → SIP extension 12
   #  "@somebody":      "200"     # TG username → extension 200

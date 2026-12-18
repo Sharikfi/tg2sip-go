@@ -1,6 +1,7 @@
 .git
 .gitignore
 .env
+.local
 sessions/
 config/config.yaml
 .claude

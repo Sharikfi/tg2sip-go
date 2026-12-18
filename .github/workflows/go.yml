@@ -31,7 +31,12 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Check formatting
-        run: test -z "$(gofmt -l cmd internal api)"
+        run: |
+          unformatted=$(gofmt -l cmd internal api)
+          if [ -n "$unformatted" ]; then
+            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - name: Verify modules
         run: go mod download && go mod verify
       - name: Install integration-test broker
@@ -61,6 +66,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Install C header scanner
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
       - name: Install Go scanner engines
         run: |
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0

@@ -268,6 +268,22 @@ func TestIncomingCancelBeforeAdoption(t *testing.T) {
 	if _, err := a.Incoming(context.Background(), in); err == nil {
 		t.Fatal("cancelled call adopted")
 	}
+	if len(a.calls) != 0 {
+		t.Fatal("cancelled call still tracked")
+	}
+}
+
+func TestDiscardedCallDoesNotDiscardAgain(t *testing.T) {
+	a := testAdapter(nil)
+	c := newCall(a, 99, 77, 7)
+	a.calls[99] = c
+	c.update(&tg.PhoneCallDiscarded{ID: 99, Reason: &tg.PhoneCallDiscardReasonBusy{}})
+	if c.DiscardReason() != "*tg.PhoneCallDiscardReasonBusy" {
+		t.Fatal("discard reason lost")
+	}
+	if err := c.Close(context.Background(), false); err != nil || len(a.calls) != 0 {
+		t.Fatalf("cleanup: %v", err)
+	}
 }
 func TestBoundedSignaling(t *testing.T) {
 	c := newCall(nil, 1, 1, 1)

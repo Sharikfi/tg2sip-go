@@ -1,4 +1,5 @@
 .env
+.local/
 sessions/
 config/config.yaml
 # editor backups / vim undo files (can contain secrets)

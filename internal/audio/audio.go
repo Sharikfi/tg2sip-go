@@ -95,10 +95,7 @@ func (r *Resampler) Convert(dst, src []byte) int {
 		r.phase += r.to
 		for r.phase >= r.from {
 			r.phase -= r.from
-			idx := r.phase / gcd(r.from, r.to)
-			if idx >= len(r.kernels) {
-				idx = len(r.kernels) - 1
-			}
+			idx := len(r.kernels) - 1 - r.phase/gcd(r.from, r.to)
 			sum := 0.0
 			for j, k := range r.kernels[idx] {
 				sum += r.history[(r.pos-1-j+64)%64] * k

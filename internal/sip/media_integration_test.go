@@ -13,6 +13,11 @@ import (
 )
 
 func TestLoopbackAnsweredCallAudioAndCancellation(t *testing.T) {
+	t.Run("caller", func(t *testing.T) { loopbackHangup(t, false) })
+	t.Run("callee", func(t *testing.T) { loopbackHangup(t, true) })
+}
+
+func loopbackHangup(t *testing.T, remote bool) {
 	opts := testOptions(t)
 	a, err := New(opts)
 	if err != nil {
@@ -96,7 +101,11 @@ func TestLoopbackAnsweredCallAudioAndCancellation(t *testing.T) {
 		t.Fatal("Dial setup context cancellation ended established call")
 	default:
 	}
-	if err := outgoing.Close(ctx, 480); err != nil {
+	first := outgoing
+	if remote {
+		first = incoming
+	}
+	if err := first.Close(ctx, 480); err != nil {
 		t.Fatal(err)
 	}
 	select {

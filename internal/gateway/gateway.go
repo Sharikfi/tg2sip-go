@@ -16,6 +16,7 @@ import (
 	"github.com/Sharikfi/tg2sip-go/internal/audio"
 	"github.com/Sharikfi/tg2sip-go/internal/config"
 	"github.com/Sharikfi/tg2sip-go/internal/core"
+	"github.com/Sharikfi/tg2sip-go/internal/speeddial"
 )
 
 type call struct {
@@ -30,18 +31,19 @@ type call struct {
 	workers              sync.WaitGroup
 }
 type Gateway struct {
-	cfg      config.Config
-	sip      core.SIP
-	tg       core.Telegram
-	media    core.MediaFactory
-	log      *slog.Logger
-	mu       sync.Mutex
-	active   *call
-	ctx      context.Context
-	stopping bool
-	workers  sync.WaitGroup
-	sequence uint64
-	publish  func(core.Event)
+	cfg        config.Config
+	sip        core.SIP
+	tg         core.Telegram
+	media      core.MediaFactory
+	log        *slog.Logger
+	mu         sync.Mutex
+	active     *call
+	lastCaller map[string]string
+	ctx        context.Context
+	stopping   bool
+	workers    sync.WaitGroup
+	sequence   uint64
+	publish    func(core.Event)
 }
 
 func New(cfg config.Config, sip core.SIP, tg core.Telegram, media core.MediaFactory, log *slog.Logger) *Gateway {
@@ -157,14 +159,17 @@ func (g *Gateway) Hangup(ctx context.Context, id string) error {
 		return ctx.Err()
 	}
 }
-func (g *Gateway) watch(c *call, done <-chan struct{}) {
+func (g *Gateway) watch(c *call, source string, done <-chan struct{}) {
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		select {
 		case <-c.ctx.Done():
 		case <-done:
-			c.cancel()
+			if c.ctx.Err() == nil {
+				g.log.Info("call leg ended", "call", c.id, "source", source)
+				c.cancel()
+			}
 		}
 	}()
 }
@@ -174,6 +179,14 @@ func (g *Gateway) finish(c *call, err error) {
 	// Close the dialog first to interrupt blocking RTP reads, then join media users.
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
+	var telegramClose sync.WaitGroup
+	if c.tg != nil {
+		telegramClose.Go(func() {
+			if e := c.tg.Close(ctx, false); e != nil {
+				g.log.Warn("Telegram cleanup failed", "call", c.id, "error", e)
+			}
+		})
+	}
 	if c.sip != nil {
 		if e := c.sip.Close(ctx, 480); e != nil {
 			g.log.Warn("SIP cleanup failed", "call", c.id, "error", e)
@@ -185,10 +198,9 @@ func (g *Gateway) finish(c *call, err error) {
 			g.log.Warn("media cleanup failed", "call", c.id, "error", e)
 		}
 	}
-	if c.tg != nil {
-		if e := c.tg.Close(ctx, false); e != nil {
-			g.log.Warn("Telegram cleanup failed", "call", c.id, "error", e)
-		}
+	telegramClose.Wait()
+	if tg, ok := c.tg.(interface{ DiscardReason() string }); ok && tg.DiscardReason() != "" {
+		g.log.Info("Telegram discard received", "call", c.id, "reason", tg.DiscardReason())
 	}
 	reason := "completed"
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -213,7 +225,7 @@ func (g *Gateway) incomingSIP(s core.SIPCall) {
 		return
 	}
 	c.sip = s
-	g.watch(c, s.Done())
+	g.watch(c, "sip", s.Done())
 	err = g.outbound(c)
 	g.finish(c, err)
 }
@@ -222,6 +234,7 @@ func (g *Gateway) incomingTG(in core.Incoming) {
 	if err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		g.log.Info("Telegram rejected locally", "busy", errors.Is(err, core.ErrBusy))
 		if e := g.tg.Reject(ctx, in, errors.Is(err, core.ErrBusy)); e != nil {
 			g.log.Warn("Telegram reject failed", "error", e)
 		}
@@ -242,16 +255,54 @@ func (g *Gateway) newMedia(c *call) error {
 		return err
 	}
 	c.media = m
-	g.watch(c, m.Done())
+	g.watch(c, "media", m.Done())
 	return nil
 }
+func (g *Gateway) rememberCaller(dest string, uid int64) {
+	account, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(dest, "sip:"), "sips:"), "@")
+	if uid <= 0 || account == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.lastCaller == nil {
+		g.lastCaller = make(map[string]string)
+	}
+	g.lastCaller[account] = strconv.FormatInt(uid, 10)
+}
+
+func (g *Gateway) target(account, dest string) (string, error) {
+	if dest == "8000" {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.lastCaller[account], nil
+	}
+	t := g.cfg.Telegram
+	if config.IsShortNumber(dest) && t.SessionDir != "" {
+		if v, err := speeddial.Lookup(t.SessionDir, account, dest); err != nil || v != "" {
+			return v, err
+		}
+	}
+	if v, short := t.SpeedDial(dest); short {
+		return v, nil
+	}
+	return PickTarget(dest, t.ForwardUserID), nil
+}
+
 func (g *Gateway) outbound(c *call) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 60*time.Second)
 	defer cancel()
 	if err := c.sip.Ring(); err != nil {
 		return err
 	}
-	target := PickTarget(c.sip.Destination(), g.cfg.Telegram.ForwardUserID)
+	dest := strings.TrimSpace(c.sip.Destination())
+	target, err := g.target(c.sip.Caller(), dest)
+	if err != nil {
+		return err
+	}
+	if config.IsShortNumber(dest) {
+		g.log.Info("speed dial", "call", c.id, "mapped", target != "")
+	}
 	if target == "" {
 		return errors.New("no Telegram target")
 	}
@@ -282,10 +333,10 @@ func (g *Gateway) outbound(c *call) error {
 	if err != nil {
 		return err
 	}
-	g.watch(c, c.tg.Done())
+	g.watch(c, "telegram", c.tg.Done())
 	g.signaling(c)
 	if g.cfg.Behaviour.CallerIDInTGMessage {
-		if e := g.tg.Notify(ctx, c.tg.UserID(), "Incoming call from "+c.sip.Caller()); e != nil {
+		if e := g.tg.Notify(ctx, c.tg.UserID(), "[TG2SIP] Incoming call from "+c.sip.Caller()); e != nil {
 			g.log.Debug("caller notification failed", "call", c.id)
 		}
 	}
@@ -315,11 +366,13 @@ func (g *Gateway) outbound(c *call) error {
 }
 func (g *Gateway) inbound(c *call, in core.Incoming) error {
 	var err error
+	log := g.log.With("call", c.id)
+	log.Info("Telegram incoming")
 	c.tg, err = g.tg.Incoming(c.ctx, in)
 	if err != nil {
 		return err
 	}
-	g.watch(c, c.tg.Done())
+	g.watch(c, "telegram", c.tg.Done())
 	ctx, cancel := context.WithTimeout(c.ctx, 45*time.Second)
 	defer cancel()
 	dest, err := g.route(ctx, in.Caller)
@@ -329,9 +382,11 @@ func (g *Gateway) inbound(c *call, in core.Incoming) error {
 	if dest == "" {
 		return errors.New("caller has no inbound route")
 	}
+	log.Info("Telegram route matched")
 	if err = c.tg.Received(ctx); err != nil {
 		return err
 	}
+	log.Info("Telegram acknowledged")
 	if err = g.newMedia(c); err != nil {
 		return err
 	}
@@ -344,11 +399,14 @@ func (g *Gateway) inbound(c *call, in core.Incoming) error {
 		return err
 	}
 	g.signaling(c)
+	g.rememberCaller(dest, in.Caller.ID)
+	log.Info("SIP dialing")
 	c.sip, err = g.sip.Dial(ctx, SIPURI(dest, g.cfg.SIP.Domain), Headers(in.Caller))
 	if err != nil {
 		return err
 	}
-	g.watch(c, c.sip.Done())
+	g.watch(c, "sip", c.sip.Done())
+	g.log.Info("SIP answered", "call", c.id)
 	acceptCtx, acceptCancel := context.WithTimeout(c.ctx, 60*time.Second)
 	defer acceptCancel()
 	g.transition(c, "connecting")
@@ -416,6 +474,7 @@ func (g *Gateway) bridge(c *call) error {
 		return fmt.Errorf("unsupported PCM rate %d", rate)
 	}
 	g.transition(c, "bridged")
+	activity := make(chan struct{}, 1)
 	audioErrors := make(chan error, 2)
 	ring := audio.NewRing(48000 * 2 * g.cfg.Bridge.JitterMS / 1000)
 	c.workers.Add(2)
@@ -437,6 +496,10 @@ func (g *Gateway) bridge(c *call) error {
 				return
 			}
 			_, _ = ring.Write(dst[:n])
+			select {
+			case activity <- struct{}{}:
+			default:
+			}
 		}
 	}()
 	go func() {
@@ -474,11 +537,30 @@ func (g *Gateway) bridge(c *call) error {
 		}
 	}()
 	g.startVideo(c)
-	select {
-	case <-c.ctx.Done():
-		return c.ctx.Err()
-	case err := <-audioErrors:
-		return err
+	return waitAudio(c.ctx, audioErrors, activity, time.Duration(g.cfg.SIP.RTPTimeoutSeconds)*time.Second)
+}
+
+func waitAudio(ctx context.Context, failures <-chan error, activity <-chan struct{}, timeout time.Duration) error {
+	var timer *time.Timer
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		expired = timer.C
+	} else {
+		activity = nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-failures:
+			return err
+		case <-expired:
+			return errors.New("SIP RTP timeout")
+		case <-activity:
+			timer.Reset(timeout)
+		}
 	}
 }
 func writeFull(w io.Writer, p []byte) error {

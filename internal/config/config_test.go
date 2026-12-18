@@ -16,6 +16,33 @@ func valid() Config {
 	c.Telegram.APIHash = "hash"
 	return c
 }
+func TestSpeedDial(t *testing.T) {
+	c := valid()
+	if _, short := c.Telegram.SpeedDial("701"); short {
+		t.Fatal("legacy fallback disabled")
+	}
+	c.Telegram.OutboundRoutes = map[string]string{"701": "123456789", "702": "@example_user", "703": "+12025550123"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for ext, want := range c.Telegram.OutboundRoutes {
+		if got, short := c.Telegram.SpeedDial(ext); !short || got != want {
+			t.Fatal(ext)
+		}
+	}
+	if got, short := c.Telegram.SpeedDial("704"); !short || got != "" {
+		t.Fatal("unknown extension must not fall back")
+	}
+	if _, short := c.Telegram.SpeedDial("1234567"); short {
+		t.Fatal("direct ID shadowed")
+	}
+	for ext, target := range map[string]string{"7xx": "12345", "12345": "12345", "701": "@", "702": "0", "703": "+12"} {
+		c.Telegram.OutboundRoutes = map[string]string{ext: target}
+		if c.Validate() == nil {
+			t.Fatal(ext)
+		}
+	}
+}
 func TestValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

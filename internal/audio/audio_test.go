@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestUpsampleTone(t *testing.T) {
+	src, dst := make([]byte, 320), make([]byte, 1920)
+	tone := func(i float64) float64 { return 12000 * math.Sin(2*math.Pi*1700*i/8000) }
+	for i := range 160 {
+		binary.LittleEndian.PutUint16(src[2*i:], uint16(int16(tone(float64(i)))))
+	}
+	NewResampler(8000, 48000).Convert(dst, src)
+	var power, noise float64
+	for i := 64 * 6; i < 960; i++ {
+		want := tone(float64(i)/6 - 31.5)
+		delta := float64(int16(binary.LittleEndian.Uint16(dst[2*i:]))) - want
+		power += want * want
+		noise += delta * delta
+	}
+	snr := 10 * math.Log10(power/noise)
+	t.Logf("1700 Hz SNR: %.1f dB", snr)
+	if snr < 60 {
+		t.Fatal("distorted upsampled tone")
+	}
+}
+
 func TestRingDropsOldestAndPads(t *testing.T) {
 	r := NewRing(8)
 	if n, err := r.Write([]byte{1, 2, 3, 4, 5, 6}); err != nil || n != 6 {
