@@ -322,7 +322,7 @@ When a registered destination is busy, declines, returns SIP 480 or does not ans
 
 After the beep, speak for up to two minutes. Hang up or press `#` to finish. Six seconds of silence also ends recording. The greeting language is independent of the bot interface. Use `/menu` → **DND language** or `/dnd 102` to change it. Existing accounts default to Russian followed by English.
 
-Dial **8001** from the receiving SIP account. Russian prompts announce the unread count and each message number. Newest unread messages play first, followed by previously heard messages. Press `#` during a recording to skip it. Only a complete playback marks it heard. The final beep means the mailbox has finished playing. Anyone with access to that SIP account can listen.
+Dial **8001** from the receiving SIP account. The unread count and message numbers use the same language as that phone's DND greeting (`/dnd 102` for extension 102). In bilingual mode the prompts play in Russian and English, but each recording plays only once. Unread messages play first, newest first. After that queue, you hear the remaining unread count (including zero), then messages already heard before this call. Press `#` to skip the current message in either queue. Skipped unread messages stay unread until played in full. Anyone with access to that SIP account can listen.
 
 On the phone, enable MWI (Message Waiting Indicator) and set the voicemail key to `8001`. Asterisk sends unsolicited SIP NOTIFY with new and heard counts. The lamp clears after the last new message is heard. Some phones only show an envelope. The phone must be registered and accept unsolicited notifications.
 

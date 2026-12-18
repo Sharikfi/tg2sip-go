@@ -5,7 +5,7 @@ box=$1
 while IFS= read -r line && [[ -n $line ]]; do :; done
 cd /var/spool/asterisk/voicemail
 shopt -s nullglob
-prompts=/opt/tg2sip/prompts/mail
+mail=/opt/tg2sip/prompts/mail
 
 scan() {
   new=() old=()
@@ -37,7 +37,7 @@ number() {
   if ((n >= 100)); then play "$prompts/$((n/100*100))"; n=$((n%100)); fi
   if ((n >= 20)); then play "$prompts/$((n/10*10))"; n=$((n%10)); fi
   if ((n)); then
-    if [[ ${2:-} == count && $n == 1 ]]; then play "$prompts/n1"; else play "$prompts/$n"; fi
+    if [[ $prompts == "$mail" && ${2:-} == count && $n == 1 ]]; then play "$prompts/n1"; else play "$prompts/$n"; fi
   fi
 }
 
@@ -48,35 +48,63 @@ if [[ ${2:-} == sync ]]; then
   notify
   exit 0
 fi
-scan
-count=${#new[@]}
-if ((count)); then
-  play "$prompts/intro"
-  number "$count" count
-  form=many
-  if ((count%100 < 11 || count%100 > 14)); then
-    case $((count%10)) in 1) form=one ;; 2|3|4) form=few ;; esac
-  fi
-  play "$prompts/$form"
-else
-  play "$prompts/none"
-fi
 
-index=0
+lang=both
+setting=/etc/asterisk/managed/$box.dnd
+if [[ -r $setting ]]; then lang=$(<"$setting"); fi
+case $lang in
+  ru) languages=("$mail") ;;
+  en) languages=("$mail/en") ;;
+  *) languages=("$mail" "$mail/en") ;;
+esac
+
+announce() {
+  local count=$1 prompts form
+  for prompts in "${languages[@]}"; do
+    if ((count == 0)); then play "$prompts/none"; continue; fi
+    play "$prompts/intro"
+    number "$count" count
+    form=many
+    if ((count == 1)); then
+      form=one
+    elif [[ $prompts == "$mail" ]] && ((count%100 < 11 || count%100 > 14)); then
+      case $((count%10)) in 1) form=one ;; 2|3|4) form=few ;; esac
+    fi
+    play "$prompts/$form"
+  done
+}
+
 queue() {
-  local i file
+  local kind=$1 file i prompts
+  shift
   for ((i=$#; i>0; i--)); do
     file=${!i}
-    play "$prompts/item"
-    number "$((++index))"
+    if [[ $kind == new && -e $file.heard ]]; then continue; fi
+    ((++index))
+    for prompts in "${languages[@]}"; do
+      play "$prompts/item"
+      [[ $response == '200 result=35 '* ]] && continue 2
+      number "$index"
+      [[ $response == '200 result=35 '* ]] && continue 2
+    done
     play "$PWD/${file%.wav}"
-    if [[ $response == '200 result=0 '* && ! -e $file.heard ]]; then
+    if [[ $kind == new && $response == '200 result=0 '* ]]; then
       touch "$file.heard"
       notify
     fi
   done
 }
+
+scan
 archive=("${old[@]}")
-queue "${new[@]}"
-if ((${#archive[@]})); then play "$prompts/old"; queue "${archive[@]}"; fi
-play /opt/tg2sip/prompts/beep
+index=0
+announce "${#new[@]}"
+if ((${#new[@]})); then
+  queue new "${new[@]}"
+  scan
+  announce "${#new[@]}"
+fi
+if ((${#archive[@]})); then
+  for prompts in "${languages[@]}"; do play "$prompts/old"; done
+  queue old "${archive[@]}"
+fi
