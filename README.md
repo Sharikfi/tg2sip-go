@@ -87,7 +87,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 ## Production deployment on Ubuntu 24.04 LTS
 
-Use a dedicated **amd64** server and root or a trusted sudo user with UID `1000` (the UID of both containers). Prefer a VPN to the phone's LAN. Example: the VPS owns `10.77.0.1` on WireGuard and the phone's router routes that address through the tunnel. Verify the VPN interface comes up before Docker after reboot. For direct public IPv4 access use **only** the `--direct` procedure below. Never bind to `0.0.0.0`. Docker published ports can bypass UFW; also restrict UDP 5060 and 10000–10011 at the provider firewall. Do not expose NATS or HTTP.
+Use a dedicated **amd64 or arm64** server and root or a trusted sudo user with UID `1000` (the UID of both containers). Prefer a VPN to the phone's LAN. Example: the VPS owns `10.77.0.1` on WireGuard and the phone's router routes that address through the tunnel. Verify the VPN interface comes up before Docker after reboot. For direct public IPv4 access use **only** the `--direct` procedure below. Never bind to `0.0.0.0`. Docker published ports can bypass UFW; also restrict UDP 5060 and 10000–10011 at the provider firewall. Do not expose NATS or HTTP.
 
 This is a standalone stack with Asterisk, NATS and the gateway. Do not start the default Compose file alongside it. No files from a previous installation are required.
 
@@ -160,7 +160,7 @@ Set `TG_API_ID` and `TG_API_HASH` from [Telegram API development tools](https://
 
 ### 3. Authenticate, start and verify
 
-Run from `/opt/tg2sip-go`. Ubuntu uses the prebuilt Linux amd64 gateway with NTgCalls; no Go compiler is needed. If GHCR denies access, replace `dc pull gateway` with `sudo -E bash deploy/download.sh gateway` to verify and load the same image from [GitHub Releases](https://github.com/Sharikfi/tg2sip-go/releases). Define `dc` again in each new shell. Never print the expanded Compose configuration or share login codes. Stop any old gateway using the same Telegram account before cutover.
+Run from `/opt/tg2sip-go`. Docker selects Linux amd64 or arm64 and pulls the gateway with NTgCalls from GHCR. No compiler is required. Starting with v1.0.1, [GitHub Releases](https://github.com/Sharikfi/tg2sip-go/releases) contain only the two binaries per architecture and SHA256SUMS, not Docker archives. For a non-Docker installation, `bash deploy/download.sh binary` verifies and installs `.local/tg2sip`; install NTgCalls 3.0.7 and its shared dependencies separately. Define `dc` again in each new shell. Never print the expanded Compose configuration or share login codes. Stop any old gateway using the same Telegram account before cutover.
 
 ```bash
 dc() { sudo docker compose --env-file .env -f deploy/ubuntu.yaml "$@"; }
@@ -182,7 +182,7 @@ On the ATCOM enable registration, set server `10.77.0.1` (your VPN address), por
 
 ### 5. Optional admin bot with automatic startup
 
-Create a dedicated bot via `@BotFather` (`/newbot`). Edit `.local/bot.env`: set `BOT_TOKEN`, your own numeric `BOT_ADMIN_ID` and confirm `SIP_HOST`. Only that administrator's private chat is accepted. The bot uses outbound polling, not a public webhook. This host service needs Docker access, equivalent to root. Skip it if that is not acceptable. Download the checksum-verified Linux amd64 binary:
+Create a dedicated bot via `@BotFather` (`/newbot`). Edit `.local/bot.env`: set `BOT_TOKEN`, your own numeric `BOT_ADMIN_ID` and confirm `SIP_HOST`. Only that administrator's private chat is accepted. The bot uses outbound polling, not a public webhook. This host service needs Docker access, equivalent to root. Skip it if that is not acceptable. Download the checksum-verified Linux binary for the host architecture:
 
 ```bash
 nano .local/bot.env
@@ -217,7 +217,7 @@ Send `/start`, then `/list 101`. Use `/new 102` to provision a second endpoint, 
 
 ### Maintenance and rollback
 
-Record the deployed Git SHA and image tag and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. For a new release, set `export TG2SIP_VERSION=v1.0.0` (replace with the published tag), and persist the same `TG2SIP_VERSION` in `.env` for Compose. Use `sudo --preserve-env=TG2SIP_VERSION docker compose` in `dc` when overriding the version from the shell. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc pull gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Download the optional bot as above and run `sudo systemctl restart tg2sip-adminbot` if changed. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.
+Record the deployed Git SHA and image tag and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. For a new release, set `TG2SIP_VERSION=v1.0.1` in `.env` (replace with the published tag, without quotes). Compose and the download script use this version. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc pull gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Download the optional bot as above and run `sudo systemctl restart tg2sip-adminbot` if changed. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.
 
 ## Moving an existing Asterisk lab to a Linux VPS
 

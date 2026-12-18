@@ -28,7 +28,7 @@ services:
       timeout: 3s
       retries: 12
   gateway:
-    image: ghcr.io/sharikfi/tg2sip-go:${TG2SIP_VERSION:-v1.0.0}
+    image: ghcr.io/sharikfi/tg2sip-go:${TG2SIP_VERSION:-v1.0.1}
     restart: unless-stopped
     env_file: ../.env
     environment:
