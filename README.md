@@ -87,13 +87,13 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 ## Production deployment on Ubuntu 24.04 LTS
 
-Use a dedicated **amd64** server, a trusted sudo user with `id -u` equal to `1000` (the UID of both containers), and a working VPN to the phone's LAN. Example: the VPS owns `10.77.0.1` on WireGuard and the phone's router routes that address through the tunnel. Verify the VPN interface comes up before Docker after reboot. Restrict UDP 5060 and 10000–10011 to authorized phones over the VPN. Do not allow public SIP/RTP, NATS or HTTP. Docker published ports can bypass UFW; enforce the policy upstream and in Docker's forwarding rules. Never substitute a public address or `0.0.0.0`.
+Use a dedicated **amd64** server and root or a trusted sudo user with UID `1000` (the UID of both containers). Prefer a VPN to the phone's LAN. Example: the VPS owns `10.77.0.1` on WireGuard and the phone's router routes that address through the tunnel. Verify the VPN interface comes up before Docker after reboot. For direct public IPv4 access use **only** the `--direct` procedure below. Never bind to `0.0.0.0`. Docker published ports can bypass UFW; also restrict UDP 5060 and 10000–10011 at the provider firewall. Do not expose NATS or HTTP.
 
 This is a standalone stack with Asterisk, NATS and the gateway. Do not start the default Compose file alongside it. No files from a previous installation are required.
 
 ### 1. Install Docker and clone the project
 
-On a fresh Ubuntu 24.04 host, run as the non-root user above:
+On a fresh Ubuntu 24.04 host, run as root (omit `sudo` if unavailable) or the sudo user above:
 
 ```bash
 sudo apt update
@@ -120,7 +120,20 @@ git rev-parse HEAD
 
 ### 2. Generate private configuration once
 
-Replace `10.77.0.1` with the VPS private VPN IPv4 address. Run from the project checkout as UID 1000, **without sudo**. The installer fills `.env` from `.env.example` and generates matching SIP credentials for the gateway and Asterisk. Do not copy `.env.example` manually. If `nano` previously opened a blank file, exit without saving and retry this block. Existing nonempty configuration files are never overwritten.
+Choose **one** installation mode. The installer fills `.env` from `.env.example` and generates matching SIP credentials for the gateway and Asterisk. Do not copy `.env.example` manually. Existing nonempty configuration files are never overwritten. The legacy `VPN_IP` variable is the server bind address in both modes.
+
+**Direct IPv4 without a VPN** (root, dedicated Ubuntu host, static home WAN): first restrict inbound UDP 5060 and 10000–10011 at the provider to the home WAN `/32`. Keep SSH access separate. Replace the first example IP with the public IPv4 assigned to the VPS and the second with the phone network's public egress IPv4. This does not encrypt SIP or audio.
+
+```bash
+cd /opt/tg2sip-go
+apt install -y iptables iproute2
+bash deploy/init-ubuntu.sh --direct 203.0.113.10 198.51.100.20
+iptables -t raw -S PREROUTING | grep tg2sip-wan
+```
+
+Check for `DROP` on UDP 5060 and 10000:10011 to the server with the **negated** home source. This runs before Docker DNAT, without changing SSH or granting access through other firewalls. `/usr/local/sbin/tg2sip-wan` reapplies the rule before Docker starts; if it fails, Docker cannot start. Verify again after firewall reloads. If the WAN changes, stop the PBX and update the provider rule, remove the old iptables rule using its exact `-D` equivalent, edit `home` in the guard and run it again before starting the PBX. Use the server public IP instead of the VPN example in all remaining steps.
+
+**VPN alternative** (root or UID 1000): replace `10.77.0.1` with the VPS private VPN IPv4 address.
 
 ```bash
 cd /opt/tg2sip-go
@@ -179,12 +192,18 @@ sudo docker run --rm -v "$PWD/go.mod:/src/go.mod:ro" -v "$PWD/go.sum:/src/go.sum
   -v "$PWD/.local/bin:/out" -w /src golang:1.27.5-bookworm \
   go build -trimpath -o /out/adminbot.new ./cmd/adminbot
 sudo mv .local/bin/adminbot.new .local/adminbot
+if [ "$(id -u)" = 0 ]; then
+  apt install -y acl
+  setfacl -m u:1000:--x /opt/tg2sip-go .local .local/pbx
+  setfacl -m u:1000:r-x .local/adminbot
+fi
 sudo tee /etc/systemd/system/tg2sip-adminbot.service >/dev/null <<EOF
 [Unit]
 After=docker.service network-online.target
 Requires=docker.service
 [Service]
-User=$(id -un)
+User=1000
+Group=1000
 SupplementaryGroups=docker
 WorkingDirectory=/opt/tg2sip-go
 ExecStart=/opt/tg2sip-go/.local/adminbot
