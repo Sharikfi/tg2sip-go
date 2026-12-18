@@ -23,6 +23,10 @@ func openBook(dir, account string, create bool) (*os.Root, error) {
 	if !accountRE.MatchString(account) {
 		return nil, errors.New("SIP account must contain 1-32 digits")
 	}
+	return openDirectory(dir, create)
+}
+
+func openDirectory(dir string, create bool) (*os.Root, error) {
 	if create {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
@@ -46,6 +50,50 @@ func openBook(dir, account string, create bool) (*os.Root, error) {
 		return nil, errors.New("invalid speed dial directory")
 	}
 	return root.OpenRoot("speeddial")
+}
+
+const inboundFile = ".inbound"
+
+var inboundNumber = regexp.MustCompile(`^1(0[1-9]|[1-9][0-9])$`)
+
+func ValidInbound(v string) bool {
+	first, second, pair := strings.Cut(v, " ")
+	return inboundNumber.MatchString(first) && (!pair || (first != second && inboundNumber.MatchString(second)))
+}
+
+func Inbound(dir string) (string, error) {
+	book, err := openDirectory(dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = book.Close() }()
+	v, err := readEntry(book, inboundFile)
+	if err == nil && v != "" && !ValidInbound(v) {
+		return "", errors.New("invalid inbound extension")
+	}
+	return v, err
+}
+
+func SetInbound(dir, number string) error {
+	if number != "reset" && !ValidInbound(number) {
+		return errors.New("invalid inbound extension")
+	}
+	book, err := openDirectory(dir, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = book.Close() }()
+	if number == "reset" {
+		err = book.Remove(inboundFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return save(book, inboundFile, number)
 }
 
 func Lookup(dir, account, number string) (string, error) {
@@ -78,7 +126,7 @@ func readEntry(book *os.Root, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !ValidateTarget(string(data)) {
+	if name != inboundFile && !ValidateTarget(string(data)) {
 		return "", errors.New("invalid speed dial target")
 	}
 	return string(data), nil

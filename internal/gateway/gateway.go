@@ -439,7 +439,14 @@ func (g *Gateway) inbound(c *call, in core.Incoming) error {
 		return err
 	}
 	g.signaling(c)
-	g.rememberCaller(dest, in.Caller.ID)
+	if speeddial.ValidInbound(dest) && strings.Contains(dest, " ") {
+		first, second, _ := strings.Cut(dest, " ")
+		g.rememberCaller(first, in.Caller.ID)
+		g.rememberCaller(second, in.Caller.ID)
+		dest = "9" + first + second
+	} else {
+		g.rememberCaller(dest, in.Caller.ID)
+	}
 	log.Info("SIP dialing")
 	c.sip, err = g.sip.Dial(ctx, SIPURI(dest, g.cfg.SIP.Domain), Headers(in.Caller))
 	if err != nil {
@@ -556,7 +563,7 @@ func (g *Gateway) route(ctx context.Context, c core.Caller) (string, error) {
 	return g.routeFor(ctx, g.tg, "", c)
 }
 func (g *Gateway) routeFor(ctx context.Context, client core.Telegram, owner string, c core.Caller) (string, error) {
-	dest, err := g.lookupRoute(ctx, client, c)
+	dest, err := g.lookupRoute(ctx, client, owner, c)
 	if err != nil || dest == "" {
 		return "", err
 	}
@@ -564,12 +571,14 @@ func (g *Gateway) routeFor(ctx context.Context, client core.Telegram, owner stri
 		return owner, nil
 	}
 	account, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(dest, "sip:"), "sips:"), "@")
-	if _, bound := g.personal[account]; bound {
-		return "", nil
+	for _, member := range strings.Fields(account) {
+		if _, bound := g.personal[member]; bound {
+			return "", nil
+		}
 	}
 	return dest, nil
 }
-func (g *Gateway) lookupRoute(ctx context.Context, client core.Telegram, c core.Caller) (string, error) {
+func (g *Gateway) lookupRoute(ctx context.Context, client core.Telegram, owner string, c core.Caller) (string, error) {
 	routes := g.cfg.Telegram.InboundRoutes
 	if v := routes[strconv.FormatInt(c.ID, 10)]; v != "" {
 		return v, nil
@@ -594,6 +603,11 @@ func (g *Gateway) lookupRoute(ctx context.Context, client core.Telegram, c core.
 			if uid == c.ID {
 				return v, nil
 			}
+		}
+	}
+	if owner == "" && routes["*"] != "" && g.cfg.Telegram.SessionDir != "" {
+		if dest, err := speeddial.Inbound(g.cfg.Telegram.SessionDir); err != nil || dest != "" {
+			return dest, err
 		}
 	}
 	return routes["*"], nil

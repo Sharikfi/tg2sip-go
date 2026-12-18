@@ -46,16 +46,19 @@ func (b *bot) menu(text string) reply {
 	return reply{text, [][]button{
 		{{b.tr("Создать SIP-аккаунт", "Create SIP account"), "new"}, {b.tr("Мои контакты", "Speed dial list"), "list"}},
 		{{b.tr("Добавить контакт", "Set shortcut"), "set"}, {b.tr("Удалить контакт", "Delete shortcut"), "delete"}},
+		{{b.tr("Входящие звонки", "Incoming calls"), "inbound"}},
 		{{b.tr("Справка", "Help"), "help"}, {"Язык / Language", "language"}},
 	}}
 }
 func (b *bot) help() string {
 	return b.tr(`Управление телефонией
+/inbound 101 102 - звонить обоим; /inbound reset - сброс
 /new 102 - создать SIP-аккаунт (102-199)
 /set 101 701 @username - сохранить контакт
 /list 101 - показать быстрый набор
 /delete 101 701 - убрать контакт
 101 - логин телефона, 701 - что набрать (700-799). Вместо @username можно указать Telegram ID или +номер.`, `Phone management
+/inbound 101 102 - ring both phones; /inbound reset - restore default
 /new 102 - create a SIP account (102-199)
 /set 101 701 @username - set a shortcut
 /list 101 - list shortcuts
@@ -73,7 +76,7 @@ func (b *bot) press(data string) reply {
 		if err := os.WriteFile(b.languageFile, []byte(data), 0600); err != nil {
 			return b.menu(b.tr("Язык выбран, но не сохранён. Проверьте права доступа.", "Language selected but not saved. Check file permissions."))
 		}
-	case "new", "list", "set", "delete":
+	case "inbound", "new", "list", "set", "delete":
 		b.pending = []string{data}
 		return b.prompt("")
 	case "back":
@@ -94,6 +97,16 @@ func (b *bot) prompt(prefix string) reply {
 	text := b.tr("Введите логин SIP (101-199).", "Enter the SIP login (101-199).")
 	switch len(b.pending) {
 	case 1:
+		if b.pending[0] == "inbound" {
+			current, err := speeddial.Inbound(b.dir)
+			if err != nil {
+				return b.menu(b.tr("Ошибка чтения маршрута.", "Cannot read inbound route."))
+			}
+			if current == "" {
+				current = "config.yaml"
+			}
+			text = fmt.Sprintf(b.tr("Маршрут *: %s. Введите 102 или два номера через пробел: 101 102. Ответит первый, кто поднимет трубку. Для сброса введите reset.", "Route *: %s. Enter 102 or two extensions separated by a space: 101 102. First answer wins. Enter reset to restore the default."), current)
+		}
 		if b.pending[0] == "new" {
 			text = b.tr("Введите новый номер SIP (102-199).", "Enter a new SIP number (102-199).")
 		}
@@ -109,6 +122,11 @@ func (b *bot) handle(ctx context.Context, text string) reply {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return reply{}
+	}
+	if fields[0] == "/inbound" && len(fields) > 1 {
+		fields = []string{"/inbound", strings.Join(fields[1:], " ")}
+	} else if len(b.pending) == 1 && b.pending[0] == "inbound" && !strings.HasPrefix(fields[0], "/") {
+		fields = []string{strings.Join(fields, " ")}
 	}
 	if strings.HasPrefix(fields[0], "/") {
 		b.pending = nil
@@ -149,7 +167,7 @@ func (b *bot) handle(ctx context.Context, text string) reply {
 
 func arguments(op string) int {
 	switch op {
-	case "new", "list":
+	case "inbound", "new", "list":
 		return 1
 	case "delete":
 		return 2
@@ -161,6 +179,9 @@ func arguments(op string) int {
 func validInput(op string, index int, value string) bool {
 	switch index {
 	case 1:
+		if op == "inbound" {
+			return value == "reset" || speeddial.ValidInbound(value)
+		}
 		return account.MatchString(value) && value != "100" && (op != "new" || value != "101")
 	case 2:
 		return shortcut.MatchString(value)
@@ -171,6 +192,20 @@ func validInput(op string, index int, value string) bool {
 }
 
 func (b *bot) execute(ctx context.Context, a []string) string {
+	if a[0] == "inbound" {
+		for _, number := range strings.Fields(a[1]) {
+			if number != "reset" && number != "101" && !b.exists(ctx, number) {
+				return b.tr("Абонент не найден или АТС недоступна.", "Account not found or PBX unavailable.")
+			}
+		}
+		if err := speeddial.SetInbound(b.dir, a[1]); err != nil {
+			return b.tr("Не удалось сохранить маршрут.", "Could not save route.")
+		}
+		if a[1] == "reset" {
+			return b.tr("Восстановлен маршрут из config.yaml.", "Restored the route from config.yaml.")
+		}
+		return fmt.Sprintf(b.tr("Сохранено: * → %s. Действует только для общего аккаунта при включённом правиле * в config.yaml.", "Saved: * → %s. Only applies to the shared account with * enabled in config.yaml."), a[1])
+	}
 	if a[0] == "new" {
 		return b.create(ctx, a[1])
 	}

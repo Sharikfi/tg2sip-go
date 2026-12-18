@@ -271,6 +271,18 @@ Send `/start` and choose **Русский** or **English**. Use the inline butto
 
 Delete messages containing SIP passwords after setup. Bot chats are not end-to-end encrypted. Creating a subscriber does not change the firewall or authorize a new Telegram session.
 
+#### Choose which phone rings for incoming Telegram calls
+
+Creating account `102` or using `/set` does not redirect incoming calls. `/set` controls outbound speed dial only.
+
+With both the bot and gateway updated to support `/inbound`, open `/menu` → **Incoming calls** (Входящие звонки) and enter `102`, or send `/inbound 102` in the admin's private chat. Send `/inbound` to see the saved override (`config.yaml` means no override), `/inbound 101` to select 101, or `/inbound reset` to restore the YAML destination. The next matching call uses the new destination without a restart. The setting persists in `sessions/speeddial/.inbound`.
+
+For parallel ringing, send `/inbound 101 102` or enter `101 102` in the **Incoming calls** prompt. This replaces the previous selection. Both registered phones ring together; the first answer cancels the other leg. If only one is registered, it rings alone. Both extensions can use `8000` to call back. Send `/inbound 102` to return to one phone. Use two distinct extensions (101-199) without personal session bindings. Upgrade the gateway, bot and `deploy/extensions.conf` together: the PBX reserves `9` followed by two three-digit extensions for the gateway only.
+
+This changes only the shared Telegram account's existing `"*"` rule. It does not enable incoming calls, replace caller-specific routes or redirect personal sessions. Do not select an extension bound to a personal session. The extension must be registered to ring; check `dc exec pbx asterisk -rx 'pjsip show contacts'`.
+
+**Gateway v1.0.1 and older bots:** the command is unavailable. To move an existing catch-all from 101 to 102, edit `config/config.yaml` under `telegram.inbound_routes`, changing only `"*": "101"` to `"*": "102"`. Do not add a wildcard to a restricted allowlist. When idle, run `dc restart gateway` and check `curl -fsS --retry 5 --retry-all-errors http://127.0.0.1:18080/readyz`. No new Telegram login is needed.
+
 ### Maintenance and rollback
 
 Record the deployed Git SHA and image tag and securely back up `.env`, `.local`, `config` and `sessions` while stopped. Keep backups encrypted. For a new release, set `TG2SIP_VERSION=v1.0.1` in `.env` (replace with the published tag, without quotes). Compose and the download script use this version. In a maintenance window run `git pull --ff-only`, `dc config --quiet`, `dc pull gateway`, `dc run --rm --no-deps gateway check`, then `dc up -d --no-deps gateway`. Run `dc up -d --build adminbot` after bot changes. For a dial plan change, recreate the PBX and re-register the phones and gateway. Recheck readiness, contacts, echo and both call directions. To roll back, stop the services, switch a clean checkout to the recorded SHA with `git switch --detach <SHA>`, restore matching private files if needed, rebuild and repeat the start and verification steps. Never run two copies against one session.

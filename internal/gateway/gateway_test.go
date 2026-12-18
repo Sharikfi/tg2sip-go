@@ -36,6 +36,43 @@ func TestPersonalSession(t *testing.T) {
 	}
 }
 
+func TestInboundOverride(t *testing.T) {
+	g := &Gateway{}
+	dir := t.TempDir()
+	g.cfg.Telegram.SessionDir = dir
+	routes := map[string]string{"*": "101", "42": "103"}
+	g.cfg.Telegram.InboundRoutes = routes
+	check := func(id int64, owner, want string) {
+		t.Helper()
+		got, err := g.routeFor(t.Context(), nil, owner, core.Caller{ID: id})
+		if err != nil || got != want {
+			t.Fatalf("got %q, want %q: %v", got, want, err)
+		}
+	}
+	check(1, "", "101")
+	if err := speeddial.SetInbound(dir, "102"); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "", "102")
+	check(42, "", "103")
+	check(1, "104", "104")
+	if err := speeddial.SetInbound(dir, "101 102"); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "", "101 102")
+	check(42, "", "103")
+	check(1, "104", "104")
+	g.BindSubscriber("102", &fakeTelegram{})
+	check(1, "", "")
+	delete(routes, "*")
+	check(1, "", "")
+	routes["*"] = "101"
+	if err := speeddial.SetInbound(dir, "reset"); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "", "101")
+}
+
 func TestAccountDial(t *testing.T) {
 	g := &Gateway{}
 	dir := t.TempDir()
